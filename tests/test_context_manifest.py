@@ -53,6 +53,11 @@ def at_flags(monkeypatch):
         monkeypatch.setattr(server, "VIDEO_LANE_ENABLED", video)
         import watermark as wm
         monkeypatch.setattr(wm, "enabled", lambda: watermark)
+        # The clip mark got its own switch on 2026-10-07 (05052b8). Unpatched,
+        # this read Nyx's LIVE setting, so whether clip_mark rendered depended
+        # on the machine the suite ran on — off here, and the section vanished
+        # from every combination. It follows the stills switch in the matrix.
+        monkeypatch.setattr(wm, "clip_enabled", lambda: watermark)
         return server._self_knowledge_sections()
     return _set
 
@@ -89,6 +94,10 @@ _CLASS = {
     "watermark":   "subject",   # "did you sign that?" is a real question
     "clip_mark":   "subject",   # "is my clip marked?" — same question, video
     "embodiment":  "subject",   # "what did you have for breakfast?" is a real question
+    # Added 2026-10-03 (02756cc) without a ruling; ruled SUBJECT 2026-10-14.
+    # "what devices do you have?" is a real question. Generated from
+    # config/devices.json by _fleet_self_block(), in the same section list.
+    "devices":     "subject",
     "deaf_window": "conduct",
     "card_full":   "conduct",
     "local":       "subject",   # "does any of this leave the machine?"

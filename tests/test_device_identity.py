@@ -106,15 +106,85 @@ CAPABILITY_SITES = [
 ]
 
 
+def _gate_sources(lineno):
+    """Every condition that gates the statement on `lineno`, innermost first,
+    with the enclosing function: the `if`/`elif` tests it sits under (or whose
+    test it IS), walked outward to the def.
+
+    This replaced a fixed 700-character window before the anchor. The window
+    went red on 2026-10-02 when head-command code landed between
+    `_verified = verified_device(request)` and the guard that reads `_verified`
+    — nothing about the gate changed, it just moved 19 lines away. Following
+    the syntax instead of the distance cannot be outgrown that way.
+    """
+    import ast
+    path, node = [], ast.parse(SRC)
+    while True:
+        node = next((c for c in ast.iter_child_nodes(node)
+                     if isinstance(c, ast.stmt) and c.lineno <= lineno <= c.end_lineno),
+                    None)
+        if node is None:
+            break
+        path.append(node)
+    funcs = [i for i, n in enumerate(path)
+             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    assert funcs, f"line {lineno} is not inside a function"
+    func = path[funcs[-1]]
+    ifs = [n for n in path[funcs[-1] + 1:] if isinstance(n, ast.If)]
+    tests = [ast.get_source_segment(SRC, n.test) for n in reversed(ifs)]
+    return func, tests
+
+
+def _verified_names(func, before):
+    """Names assigned from verified_device(request) in `func` before `before`."""
+    import ast
+    out = set()
+    for node in ast.walk(func):
+        if (isinstance(node, ast.Assign) and node.lineno < before
+                and "verified_device(request)" in ast.get_source_segment(SRC, node.value)):
+            out |= {t.id for t in node.targets if isinstance(t, ast.Name)}
+    return out
+
+
 @pytest.mark.parametrize("needle,what", CAPABILITY_SITES)
 def test_the_capability_site_is_gated_on_verified_identity(needle, what):
+    """The guard is verified if verified_device(request) appears in a condition
+    gating it — directly, or through a name assigned from it earlier in the
+    same function. Searched by syntax, not by a character window."""
+    import re as _re
     assert SRC.count(needle) == 1, f"{needle!r} is no longer a unique anchor"
-    i = SRC.index(needle)
-    window = SRC[max(0, i - 700):i + 200]
-    code = "\n".join(ln for ln in window.splitlines()
-                     if not ln.lstrip().startswith("#"))
-    assert "verified_device(request)" in code, \
-        f"{what} is still decided from a header claim"
+    lineno = SRC[:SRC.index(needle)].count("\n") + 1
+    line = SRC.splitlines()[lineno - 1]
+    func, tests = _gate_sources(lineno)
+    names = _verified_names(func, lineno)
+    conditions = tests + [line]
+    for cond in conditions:
+        if "verified_device(request)" in cond:
+            return
+        if any(_re.search(rf"\b{_re.escape(n)}\b", cond) for n in names):
+            return
+    pytest.fail(f"{what} is still decided from a header claim "
+                f"(in {func.name}; gating conditions: {conditions}; "
+                f"names from verified_device: {sorted(names)})")
+
+
+def test_the_gate_search_is_not_vacuous():
+    """Guard the guard: a gate on the CLAIMED header must fail the search."""
+    global SRC
+    real = SRC
+    try:
+        SRC = ("async def f(request):\n"
+               "    _who = claimed_device(request)\n"
+               "    if _who in device_auth.STACKCHAN_DEVICES:\n"
+               "        pass\n")
+        with pytest.raises(pytest.fail.Exception):
+            test_the_capability_site_is_gated_on_verified_identity(
+                "in device_auth.STACKCHAN_DEVICES", "probe")
+        SRC = SRC.replace("claimed_device(request)", "verified_device(request)")
+        test_the_capability_site_is_gated_on_verified_identity(
+            "in device_auth.STACKCHAN_DEVICES", "probe")
+    finally:
+        SRC = real
 
 
 def test_no_capability_site_reads_the_header_directly():

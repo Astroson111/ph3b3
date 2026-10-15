@@ -86,11 +86,30 @@ def test_a_clean_upload_becomes_the_conditioning_frame(staged, no_gpu, monkeypat
 
 
 def test_it_is_the_same_check_the_edit_lane_runs():
-    """Not a parallel implementation that can drift. One function, two callers."""
+    """Not a parallel implementation that can drift. One function, and every
+    lane that takes a source image into a render calls it — named, not counted.
+
+    This was a raw count of 2 (edit + clip). The keyframe-approve lane added a
+    third caller on 2026-09-30, which is MORE floor coverage, and the count read
+    it as a regression. A count cannot tell a new lane from a duplicate, nor a
+    moved call from a missing one; a set of named callers can.
+    """
+    import ast
     src = (REPO / "agent" / "server.py").read_text(encoding="utf-8")
-    assert src.count("morpheus.source_minor_check") == 2, (
-        "the clip path should call the SAME check as /image/edit/run — "
-        "no more, no fewer")
+    callers = set()
+    for fn in ast.walk(ast.parse(src)):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for node in ast.walk(fn):
+            if (isinstance(node, ast.Attribute) and node.attr == "source_minor_check"
+                    and isinstance(node.value, ast.Name) and node.value.id == "morpheus"):
+                callers.add(fn.name)
+    assert callers == {"image_edit_run", "morpheus_keyframe_approve", "morpheus_video"}, (
+        f"source_minor_check callers changed: {sorted(callers)}. The edit lane, the "
+        "keyframe approval and the clip path must all run the SAME check; a new "
+        "source-image lane belongs in this set, a lost one is a floor gap")
+    assert "def source_minor_check" not in src, \
+        "server.py grew its own source check — that is the parallel implementation"
 
 
 def test_a_blocked_upload_is_refused_and_queues_nothing(staged, no_gpu, monkeypatch):
