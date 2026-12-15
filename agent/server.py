@@ -2646,6 +2646,39 @@ def _model_memory_kind(kind) -> str:
     return "conversation"
 
 
+class _NameAsk:
+    """"What's my name?" — answered from about_user.name, never by the model."""
+    module = "user_name"
+    handler = "ask"
+
+
+class _NameClaim:
+    """The user stating their name. Carries the auth kind because about_user is
+    operator-only (ruling 2026-12-15)."""
+    module = "user_name"
+    handler = "set"
+
+    def __init__(self, name: str, auth_kind, device: str):
+        self.name, self.auth_kind, self.device = name, auth_kind, device
+
+
+def _set_user_name(name: str, auth_kind, session_id: str, device: str) -> str:
+    """Write the user's name to about_user.name and a Mnemosyne fact together.
+    A device key writes NEITHER (about_user is operator-only), so the two stores
+    cannot disagree."""
+    if auth_kind != "human":
+        log.warning("[memory] name change refused for auth_kind=%s device=%s",
+                    auth_kind, device or "-")
+        return ("I can only change the name I know you by from the panel. "
+                "Tell me there and I'll keep it.")
+    memory.remember_fact("name", name, operator=True)
+    mem_spine.remember(f"My name is {name}", source_device=(device or "nyx"),
+                       session_id=session_id or "default", role="user",
+                       kind="fact", metadata={"via": "explicit_name"})
+    log.info("[memory] NAME_SET %r (about_user + fact)", name)
+    return f"Got it. I'll remember that your name is {name}."
+
+
 class _SongFollowup:
     """The reply that supplied a style after the chat path asked for one."""
     module = "music"
@@ -2685,6 +2718,12 @@ async def _dispatch_claim(claim, user_msg: str, session_id: str = "",
     if claim.module == "memory_fact":
         return await asyncio.to_thread(_remember_explicit_fact, claim.fact,
                                        session_id, device)
+    if claim.module == "user_name":
+        if claim.handler == "ask":
+            return remember_intent.name_answer(
+                (memory.memory.get("about_user") or {}).get("name"))
+        return await asyncio.to_thread(_set_user_name, claim.name, claim.auth_kind,
+                                       session_id, claim.device)
     if claim.module == "self_knowledge":
         if claim.handler == "text_editing":
             # A STAGED DOCUMENT turns "can you fix the text?" into a request
@@ -3956,7 +3995,14 @@ async def _run_chat_pipeline(body: dict, request: Request):
     # that the weather app is broken" is a memory request, not a forecast.
     _early_claim = intent_registry.resolve(user_msg)
     _fact_req = remember_intent.extract(user_msg) if user_msg else None
-    if _fact_req:
+    _name_set = remember_intent.extract_name(user_msg) if user_msg else None
+    if _name_set:
+        # Her own name for the user: about_user.name AND a fact row, together.
+        _early_claim = _NameClaim(_name_set, getattr(request.state, "auth_kind", None),
+                                  verified_device(request) or "nyx")
+    elif user_msg and remember_intent.is_name_question(user_msg):
+        _early_claim = _NameAsk()
+    elif _fact_req:
         _early_claim = _FactClaim(_fact_req)
     elif not _early_claim and user_msg:
         # The answer to "what should it sound like?" — only when that question

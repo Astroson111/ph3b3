@@ -86,3 +86,70 @@ def _second_person(fact: str) -> str:
 
 def confirmation(fact: str) -> str:
     return f"Got it. I'll remember that {_second_person(fact)}."
+
+
+# ── The user's NAME (ruling 2026-12-15) ─────────────────────────────────────
+# Asking and telling are both deterministic. The answer comes from
+# about_user.name; a name the user states goes to about_user.name AND a fact
+# row, so the two stores can never disagree.
+_GREETING = r"^\s*(?:(?:hey|hi|hello|ok|okay|so)[,\s]+)?(?:(?:phoebe|ph3b3|pheobe)[,\s]+)?"
+_NAME_QUESTION_RE = re.compile(
+    _GREETING +
+    r"(?:(?:what'?s|what\s+is)\s+my\s+name"
+    r"|who\s+am\s+i"
+    r"|do\s+you\s+(?:know|remember)\s+(?:my\s+name|who\s+i\s+am)"
+    r"|what\s+do\s+you\s+call\s+me"
+    r"|(?:do\s+you\s+)?remember\s+my\s+name)"
+    r"(?:[,\s]+(?:phoebe|ph3b3|pheobe))?\s*[?.!]*\s*$", re.I)
+
+# "I am X" is only a name when X is shaped like one: capitalised, one or two
+# words, and not an ordinary word that happens to open a sentence.
+_NOT_A_NAME = {"not", "a", "an", "the", "in", "at", "from", "here", "back", "home",
+               "fine", "okay", "ok", "sorry", "so", "very", "really", "just",
+               "also", "your", "you", "going", "trying", "done", "busy", "tired"}
+_NAME_TOKEN = r"[A-Za-z][A-Za-z'\-]{0,30}"
+_STATED_NAME_RE = re.compile(
+    rf"^(?:(?P<soft>i\s+am|i'm)|(?P<hard>my\s+name\s+is|call\s+me))\s+"
+    rf"(?P<n>{_NAME_TOKEN}(?:\s+{_NAME_TOKEN})?)\s*[.!]*\s*$", re.I)
+_BARE_NAME_RE = re.compile(
+    _GREETING + rf"(?:my\s+name\s+is|call\s+me)\s+(?P<n>{_NAME_TOKEN}(?:\s+{_NAME_TOKEN})?)"
+    r"\s*[.!]*\s*$", re.I)
+
+
+def is_name_question(text: str) -> bool:
+    return bool(_NAME_QUESTION_RE.match((text or "").replace("’", "'")))
+
+
+def _clean_name(raw: str, require_capital: bool) -> str | None:
+    words = raw.split()
+    if not words or any(w.lower() in _NOT_A_NAME for w in words):
+        return None
+    if require_capital and not all(w[0].isupper() for w in words):
+        return None
+    return " ".join(w[0].upper() + w[1:] for w in words)
+
+
+def extract_name(text: str) -> str | None:
+    """The name the user is telling her, or None.
+
+    "remember that I am Astro", "remember that my name is Astro",
+    "my name is Astro", "call me Astro". The "I am" form needs a capitalised
+    name ("remember that I am tired" is a fact, not a name); "my name is" and
+    "call me" are unambiguous and take any case.
+    """
+    t = (text or "").replace("’", "'").strip()
+    fact = extract(t)
+    if fact:
+        m = _STATED_NAME_RE.match(fact)
+        if m:
+            return _clean_name(m.group("n"), require_capital=bool(m.group("soft")))
+        return None
+    m = _BARE_NAME_RE.match(t)
+    return _clean_name(m.group("n"), require_capital=False) if m else None
+
+
+def name_answer(name: str | None) -> str:
+    if name:
+        return f"You're {name}."
+    return ("You haven't told me yet. Say 'remember that I am' and your name, "
+            "and I'll keep it.")
