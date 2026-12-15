@@ -5369,6 +5369,21 @@ async def camera_move(body: dict):
 # Remember / Recall / Recent / Forget. Semantic store on sqlite-vec + CPU
 # embeddings; recall is deliberately NOT scoped to the calling device.
 
+@app.post("/memory/about_user")
+async def memory_about_user_set(request: Request, body: dict):
+    """The OPERATOR's write path into about_user (memory.json) — the block printed
+    into every prompt as "About my creator". The model's remember_fact tool is
+    refused (ruling 2026-12-15); a device key is refused here."""
+    _require_human(request)
+    key = str(body.get("key", "")).strip()
+    value = str(body.get("value", "")).strip()
+    if not key or not value:
+        raise HTTPException(status_code=400, detail="key and value required")
+    result = await asyncio.to_thread(memory.remember_fact, key, value, operator=True)
+    log.info("[memory] about_user set by operator key=%r", key[:60])
+    return {"ok": True, "result": result}
+
+
 @app.post("/mnemosyne/remember")
 async def mnemosyne_remember(request: Request, body: dict):
     text = str(body.get("text", "")).strip()

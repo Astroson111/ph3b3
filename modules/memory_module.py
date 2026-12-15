@@ -87,10 +87,20 @@ class MemoryModule:
                      f"Lifetime boot count: {self.memory['boot_count']}.")
         return "\n".join(lines)
 
-    def remember_fact(self, key, value):
+    def remember_fact(self, key, value, *, operator: bool = False):
         # SANDBOX: a battery must not leave facts behind in her memory.
         if sandbox.suppress("remember fact", f"{key}={value}"):
             return "Sandbox: not remembered."
+        # OPERATOR ONLY (ruling 2026-12-15). about_user is printed into EVERY
+        # prompt as "About my creator", and the model filled it with chat
+        # leftovers — a joke reply, a colour it invented, "guardrails: I don't
+        # have any" — all read back to her each turn as facts about him. The
+        # model's tool call reaches here with operator=False and is refused;
+        # only the human-authenticated route passes operator=True.
+        if not operator:
+            log.warning("ABOUT_USER_WRITE_REFUSED (model) key=%r", str(key)[:60])
+            return ("Not saved: your profile is only changed by you. If you want me "
+                    "to keep something, say 'remember that …'.")
         self.memory["about_user"][key] = value
         self._save()
         return f"Remembered: {key} = {value}"
