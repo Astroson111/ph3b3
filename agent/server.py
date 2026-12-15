@@ -2622,8 +2622,14 @@ def _recall_eligible(hits: list, session_id: str, history: list) -> list:
     explicitly asked her to keep, and the rolling history never carries it. The
     panel's session id is permanent (localStorage), so skipping facts by session
     made every fact said in the panel unrecallable from the panel — write-only.
-    Other kinds keep the same-session skip.
+    Any other row is skipped only when the LIVE server-side history for this
+    session already carries it (ruling 2026-12-15). The old rule skipped every
+    row with this session id, but the history is in memory and a restart empties
+    it, so after a reboot everything said in the (permanent) panel session was
+    invisible to recall AND absent from history.
     """
+    live = {str(m.get("content") or "").strip() for m in (history or ())
+            if m.get("role") == "user"}
     out = []
     for h in hits:
         if h["score"] < MNEMO_RECALL_THRESHOLD:
@@ -2631,7 +2637,7 @@ def _recall_eligible(hits: list, session_id: str, history: list) -> list:
         if h.get("kind") == "fact":
             out.append(h)
             continue
-        if h.get("session_id") == session_id:
+        if h.get("session_id") == session_id and str(h.get("text") or "").strip() in live:
             continue
         out.append(h)
     return out

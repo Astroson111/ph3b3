@@ -54,3 +54,27 @@ def test_other_session_rows_are_eligible():
     server = _srv()
     kept = server._recall_eligible([_hit("told iris", sid="iris-1")], "panel-X", [])
     assert len(kept) == 1
+
+
+# ── skip scope: the live history, not the session id ────────────────────────
+
+def test_same_session_row_not_in_history_is_eligible():
+    """After a restart the history is empty: what was said before is recallable."""
+    server = _srv()
+    kept = server._recall_eligible([_hit("my sister lives in Ohio")], "panel-X", [])
+    assert len(kept) == 1
+
+
+def test_same_session_row_already_in_history_is_skipped():
+    server = _srv()
+    history = [{"role": "system", "content": "soul"},
+               {"role": "user", "content": "my sister lives in Ohio"}]
+    kept = server._recall_eligible([_hit("my sister lives in Ohio")], "panel-X", history)
+    assert kept == []
+
+
+def test_assistant_text_in_history_does_not_suppress():
+    server = _srv()
+    history = [{"role": "assistant", "content": "my sister lives in Ohio"}]
+    kept = server._recall_eligible([_hit("my sister lives in Ohio")], "panel-X", history)
+    assert len(kept) == 1

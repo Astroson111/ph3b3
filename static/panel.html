@@ -211,6 +211,13 @@
       padding: .3rem .9rem; font-size: .72rem; color: var(--cyan); flex-shrink: 0;
     }
     .audio-row.on { display: flex; }
+    .chat-newsess {
+      margin-left: auto; padding: .15rem .5rem; border-radius: 6px; cursor: pointer;
+      background: transparent; color: var(--dim); border: 1px solid currentColor;
+      font: inherit; font-size: .62rem; letter-spacing: .06em; text-transform: uppercase;
+      opacity: .8; transition: opacity .12s, color .12s;
+    }
+    .chat-newsess:hover { opacity: 1; color: var(--cyan); }
     .speak-stop {
       margin-left: auto; display: inline-flex; align-items: center; justify-content: center;
       width: 22px; height: 22px; padding: 0; border-radius: 6px; cursor: pointer;
@@ -1614,7 +1621,10 @@
   <!-- CHAT -->
   <section id="paneChat" class="pane">
     <div class="chat-wrap">
-      <div class="chat-title" data-i18n="chat.conversation">Conversation</div>
+      <div class="chat-title"><span data-i18n="chat.conversation">Conversation</span>
+        <button type="button" class="chat-newsess" id="newSessionBtn"
+                data-i18n="chat.new_session" data-i18n-title="chat.new_session_title"
+                title="Start a fresh conversation. Saved facts and memories carry over.">New session</button></div>
       <div class="chat-hist" id="chatHist"></div>
       <div class="audio-row" id="audioRow">
         <div class="bars"><div class="bar"></div><div class="bar"></div><div class="bar"></div></div>
@@ -2556,6 +2566,18 @@ const SID = (() => {
   if (!id) { id = 'panel-' + Math.random().toString(36).slice(2,10); localStorage.setItem('ph3b3_sid', id); }
   return id;
 })();
+
+// "New session" rotates the id (ruling 2026-12-15). It used to be set once and
+// kept forever, so a "fresh" conversation in the panel was the same session as
+// every one before it. SID is read once at load, so rotate and reload: the page
+// comes back on the new id with an empty conversation. Saved facts and
+// Mnemosyne memories are server-side and carry over.
+document.getElementById('newSessionBtn')?.addEventListener('click', () => {
+  try {
+    localStorage.setItem('ph3b3_sid', 'panel-' + Math.random().toString(36).slice(2, 10));
+  } catch (e) { /* storage blocked: the reload still clears the view */ }
+  location.reload();
+});
 
 // ── i18n (lightweight, no framework; English fallback for any missing key) ──────
 // Static strings carry data-i18n / data-i18n-ph / data-i18n-title / data-i18n-html.

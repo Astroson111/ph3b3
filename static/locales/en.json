@@ -46,6 +46,8 @@
   "util.clock": "World clock",
   "common.loading": "Loading…",
   "chat.conversation": "Conversation",
+  "chat.new_session": "New session",
+  "chat.new_session_title": "Start a fresh conversation. Saved facts and memories carry over.",
   "chat.speaking": "Alba speaking…",
   "chat.mic": "Hold to speak",
   "util.timer.countdown": "Countdown",
