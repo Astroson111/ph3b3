@@ -5545,7 +5545,11 @@ async def mnemosyne_recent(session_id: str | None = None, device: str | None = N
 
 
 @app.post("/mnemosyne/forget")
-async def mnemosyne_forget(body: dict):
+async def mnemosyne_forget(request: Request, body: dict):
+    # Forget is a hard delete (Oct 7 ruling), so it is the OPERATOR's act only
+    # (ruling 2026-12-15). Before this any authenticated caller — a device key
+    # included — could wipe a whole session's memories, explicit facts too.
+    _require_human(request)
     if not any(body.get(k) for k in ("id", "session_id", "tag")):
         raise HTTPException(status_code=400, detail="one of id, session_id, tag required")
     deleted = await asyncio.to_thread(
