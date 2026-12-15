@@ -3714,6 +3714,35 @@ _THOTH_YES = re.compile(r"^(?:yes|yeah|yep|yup|sure|ok|okay|please|go ahead|"
 
 
 async def _run_chat_pipeline(body: dict, request: Request):
+    """The chat pipeline plus the Argus Chats transcript, on EVERY exit path.
+
+    Argus Chats keeps the full turn pair (user + Phoebe) per session —
+    deliberate transcript-keeping, Captain decision 2026-07-18, separate from
+    Mnemosyne. It used to be written at the very END of the pipeline, so the
+    two dozen early returns — deterministic claims, triage holds, the Kadmos
+    gate, refusals — left no transcript at all (found 2026-12-15: "What's my
+    name?" and "remember that…" were missing). Logging here, around the whole
+    pipeline, cannot miss a path, including one added later. The user's turn is
+    logged even if the pipeline raises.
+    """
+    user_msg = body.get("message", "")
+    _sid = body.get("session_id", "default")
+    _src = request.headers.get("X-Ph3b3-Device", "") or (verified_device(request) or "nyx")
+    response = None
+    try:
+        response = await _run_chat_pipeline_inner(body, request)
+        return response
+    finally:
+        try:
+            if user_msg:
+                chat_log.log_turn(_sid, _src, "user", user_msg)
+            if response:
+                chat_log.log_turn(_sid, _src, "phoebe", response)
+        except Exception:                                    # noqa: BLE001
+            log.exception("Argus Chats transcript write failed")
+
+
+async def _run_chat_pipeline_inner(body: dict, request: Request):
     """Shared /chat brain: wake-gate → recitation → triage → inference.
 
     Returns the reply TEXT (with session bookkeeping done exactly as before), or
@@ -4540,14 +4569,9 @@ async def _run_chat_pipeline(body: dict, request: Request):
         except Exception:
             log.exception("Mnemosyne auto-capture failed")
 
-    # Argus Chats: persist the full turn pair (user + Phoebe) to the per-session
-    # transcript store (deliberate transcript-keeping, Captain decision 2026-07-18;
-    # separate from Mnemosyne). Source = calling device. This helper backs both
-    # /chat and /chat/stream, so portal, Iris, and Dio all get logged here.
-    _sid = body.get("session_id", "default")
-    _src = request.headers.get("X-Ph3b3-Device", "") or (device or "nyx")
-    if user_msg:  chat_log.log_turn(_sid, _src, "user", user_msg)
-    if response:  chat_log.log_turn(_sid, _src, "phoebe", response)
+    # Argus Chats transcript: written by the _run_chat_pipeline wrapper, on
+    # EVERY exit path — not here, where only a turn that reached the end of the
+    # pipeline was ever logged.
 
     # Emotion, Auto mode: re-read the room now that this turn is in the history.
     # Scheduled, never awaited — the reply is already composed and must not wait
