@@ -2612,6 +2612,28 @@ class _TriagePass:
     missing = ()
 
 
+def _recall_eligible(hits: list, session_id: str, history: list) -> list:
+    """Which auto-recall hits are injected this turn.
+
+    A FACT is always eligible (ruling 2026-12-15): it is something the user
+    explicitly asked her to keep, and the rolling history never carries it. The
+    panel's session id is permanent (localStorage), so skipping facts by session
+    made every fact said in the panel unrecallable from the panel — write-only.
+    Other kinds keep the same-session skip.
+    """
+    out = []
+    for h in hits:
+        if h["score"] < MNEMO_RECALL_THRESHOLD:
+            continue
+        if h.get("kind") == "fact":
+            out.append(h)
+            continue
+        if h.get("session_id") == session_id:
+            continue
+        out.append(h)
+    return out
+
+
 MODEL_MEMORY_KINDS = frozenset({"conversation", "observation"})
 
 
@@ -4365,8 +4387,7 @@ async def _run_chat_pipeline(body: dict, request: Request):
         try:
             _sid = body.get("session_id", "default")
             _hits = await asyncio.to_thread(mem_spine.recall, user_msg, MNEMO_RECALL_K)
-            _hits = [h for h in _hits
-                     if h["score"] >= MNEMO_RECALL_THRESHOLD and h.get("session_id") != _sid]
+            _hits = _recall_eligible(_hits, _sid, session.history)
             if _hits:
                 _lines = "\n".join(f'- (via {h["source_device"]}) the user said: "{h["text"]}"'
                                    for h in _hits)
