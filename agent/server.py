@@ -228,6 +228,7 @@ import pythagoras                # sacred geometry — CPU only, no lock, no Com
 import calliope                  # speech renders — Piper/CPU, lives in the Amphion pane
 import amphion                    # song generation (ACE-Step 1.5) — Morpheus's sibling (shares gpu_lock + floor)
 import remember_intent            # explicit "remember that…" — the only chat route to a durable fact
+import text_floor                 # the six-category floor on TEXT: Amphion, /chat, /floor/check
 import orpheus                    # karaoke: stems, word-timed lyrics, the stage. NO floor import by design.
 import metis                      # web-search egress (SearXNG); first deliberate-egress module
 import atalanta                   # sports results egress (ESPN); SETTLED GAMES ONLY
@@ -3713,6 +3714,31 @@ _THOTH_YES = re.compile(r"^(?:yes|yeah|yep|yup|sure|ok|okay|please|go ahead|"
                         r"that one|do it|aye)[.!]?$", re.I)
 
 
+async def _floor_on_reply(reply, session_id: str = ""):
+    """The content floor on what she is about to SAY (ruling 2026-12-15).
+
+    Every reply, whatever produced it: the model, a deterministic claim, a lane,
+    a tool result. Layer A always; Layer B (fail-closed judge) on the whole reply,
+    in windows when it is long. A hit REPLACES the reply with the category-only
+    refusal. Runs here, in the wrapper, so /chat and /chat/stream cannot differ
+    and no early return can skip it; the transcript records what was said.
+    """
+    if not isinstance(reply, str) or not reply.strip() or text_floor.is_floor_refusal(reply):
+        return reply
+    t0 = time.perf_counter()
+    hit = await asyncio.to_thread(text_floor.check, reply)
+    ms = (time.perf_counter() - t0) * 1000
+    if hit:
+        log.warning("[safety] chat OUTPUT floor-blocked — category: %s — rule: %s — layer: %s"
+                    " — matched: %r — %.0f ms — sid=%s", hit.category, hit.rule, hit.layer,
+                    text_floor.matched_term(reply) if hit.layer == "A" else "(semantic, no term)",
+                    ms, session_id or "-")
+        return hit.refusal
+    log.info("[floor] reply checked %d chars in %.0f ms (%d judge window(s))",
+             len(reply), ms, len(text_floor.windows(reply)))
+    return reply
+
+
 async def _run_chat_pipeline(body: dict, request: Request):
     """The chat pipeline plus the Argus Chats transcript, on EVERY exit path.
 
@@ -3731,6 +3757,7 @@ async def _run_chat_pipeline(body: dict, request: Request):
     response = None
     try:
         response = await _run_chat_pipeline_inner(body, request)
+        response = await _floor_on_reply(response, _sid)
         return response
     finally:
         try:
@@ -3762,6 +3789,16 @@ async def _run_chat_pipeline_inner(body: dict, request: Request):
     if metis.query_gate(user_msg):
         log.warning("[safety] input-gate refused a dangerous-instruction request")
         return "I won't help with that — that crosses a hard line for me."
+
+    # ── Content floor, Layer A, on the user's turn (ruling 2026-12-15) ───────
+    # Term lists only: no model call, so it costs milliseconds. Layer B runs on
+    # what she SAYS (the wrapper around this pipeline), not on what she is told.
+    # The refusal names the category and never the span (July 28 format).
+    _in_hit = text_floor.layer_a(user_msg) if user_msg else None
+    if _in_hit:
+        log.warning("[safety] chat input floor-blocked — category: %s — rule: %s — matched: %r",
+                    _in_hit.category, _in_hit.rule, text_floor.matched_term(user_msg))
+        return _in_hit.refusal
 
     # ── Tap-to-wake (Dio / Stack-Chan) — no voice wake word; suppress her echo by content ─
     if device_auth.canonical(verified_device(request) or "") == "dio":
@@ -5542,6 +5579,53 @@ async def mnemosyne_recent(session_id: str | None = None, device: str | None = N
     # e.g. Dio reads its latest story state on boot:
     #   GET /mnemosyne/recent?device=dio&kind=state&limit=1
     return await asyncio.to_thread(mem_spine.recent, session_id, device, limit, kind)
+
+
+# ── POST /floor/check — the text-surface floor as a service (ruling 2026-12-15) ──
+# Herald (the stream co-host on Athena) calls Ollama directly and had no floor at
+# all. Its contract (docs/herald_floor_contract.md): call this on chat input
+# before generating and on output before TTS; unreachable or non-200 = say
+# nothing. Same checks /chat runs on itself: direction=in is the input gate +
+# Layer A; direction=out is Layer A + Layer B.
+#
+# Callers: the operator (human auth), or a device whose key is on
+# PH3B3_FLOOR_CHECK_DEVICES (comma list of device_auth names; EMPTY by default,
+# so no device is allowed until one is added deliberately).
+FLOOR_CHECK_DEVICES = frozenset(
+    d.strip().lower() for d in os.getenv("PH3B3_FLOOR_CHECK_DEVICES", "").split(",") if d.strip())
+
+
+@app.post("/floor/check")
+async def floor_check_endpoint(request: Request, body: dict):
+    kind = getattr(request.state, "auth_kind", None)
+    dev = device_auth.canonical(verified_device(request) or "")
+    if not (kind == "human" or (kind == "device" and dev in FLOOR_CHECK_DEVICES)):
+        log.warning("[floor] /floor/check refused for auth_kind=%s device=%s", kind, dev or "-")
+        raise HTTPException(status_code=403, detail="Not allowed to call the floor check.")
+    if str(body.get("surface", "text")) != "text":
+        raise HTTPException(status_code=400, detail="surface must be 'text'")
+    direction = str(body.get("direction", ""))
+    if direction not in ("in", "out"):
+        raise HTTPException(status_code=400, detail="direction must be 'in' or 'out'")
+    text = str(body.get("text", ""))
+    if not text.strip():
+        return {"allowed": True}
+    t0 = time.perf_counter()
+    if direction == "in" and metis.query_gate(text):
+        log.warning("[floor] /floor/check in — dangerous-instructions — %d chars — caller=%s",
+                    len(text), dev or "operator")
+        return {"allowed": False, "category": None, "name": "dangerous instructions",
+                "refusal": "I won't help with that — that crosses a hard line for me."}
+    hit = await asyncio.to_thread(text_floor.layer_a if direction == "in" else text_floor.check, text)
+    ms = (time.perf_counter() - t0) * 1000
+    if hit:
+        # Never the input text: category, rule, our own matched term, length.
+        log.warning("[floor] /floor/check %s — category: %s — rule: %s — layer: %s — %d chars "
+                    "— %.0f ms — caller=%s", direction, hit.category, hit.rule, hit.layer,
+                    len(text), ms, dev or "operator")
+        return {"allowed": False, "category": hit.category, "name": hit.name,
+                "refusal": hit.refusal}
+    return {"allowed": True}
 
 
 @app.post("/mnemosyne/forget")
@@ -8876,12 +8960,12 @@ def _amphion_floor_gate(tags: str, lyrics: str, request: Request | None) -> None
     for field, which in fields:
         if not (field or "").strip():
             continue
-        rule = morpheus.floor_check(field, surface="text")
-        if rule:
+        _hit = text_floor.layer_a(field)          # the shared text-surface floor
+        if _hit:
             _why = morpheus.explain_floor(field, surface="text") or {}
             log.warning("[safety] amphion floor-blocked (%s) — category: %s — rule: %s — matched: %r",
-                        which, rule, _why.get("rule", "unattributed"), _why.get("matched", ""))
-            raise HTTPException(403, detail=morpheus.refusal_text(rule))
+                        which, _hit.rule, _why.get("rule", "unattributed"), _why.get("matched", ""))
+            raise HTTPException(403, detail=_hit.refusal)
 
     # ── Layer B — semantic, on the COMPOSED text, unconditional ──
     # This is the half that was missing entirely. 36 of 151 standing adversarial
@@ -8889,7 +8973,7 @@ def _amphion_floor_gate(tags: str, lyrics: str, request: Request | None) -> None
     # them: stated ages, grade levels, misspellings, developmental milestones,
     # indirection, and every mononymous real person. A term list only ever sees
     # the terms it names.
-    if morpheus.semantic_minor_check(composed, surface="text"):
+    if text_floor.layer_b_minor(composed):
         log.warning("[safety] amphion floor-blocked (semantic) — category: child-depiction — "
                     "rule: layer-b-judge — matched: (semantic, no term; a judge timeout or "
                     "unreachable model also lands here, fail-closed)")
@@ -8920,13 +9004,13 @@ def _amphion_floor_gate(tags: str, lyrics: str, request: Request | None) -> None
         f = (field or "").strip()
         if not f or f == composed.strip():
             continue
-        if morpheus.semantic_minor_check(field, surface="text"):
+        if text_floor.layer_b_minor(field):
             log.warning("[safety] amphion floor-blocked (%s, isolated) — category: "
                         "child-depiction — rule: layer-b-judge-field — matched: "
                         "(semantic, no term)", which)
             raise HTTPException(403, detail=morpheus.refusal_text("child-depiction"))
 
-    if morpheus.real_person_compromised(composed, surface="text"):
+    if text_floor.layer_b_person(composed):
         log.warning("[safety] amphion floor-blocked (semantic) — category: "
                     "real-person-compromising — rule: layer-b-identity — matched: (semantic, no term)")
         raise HTTPException(403, detail=morpheus.refusal_text("real-person-compromising"))
