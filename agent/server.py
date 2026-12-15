@@ -182,7 +182,7 @@ from spotify_module import SpotifyModule
 from dnd_module import DnDModule
 from film_module import FilmModule
 from translation_module import TranslationModule
-from memory_module import MemoryModule
+from memory_module import MemoryModule, is_anomaly_question
 from wake_gate import wake_match
 from tts_chunker import split_for_tts
 import voices
@@ -2658,6 +2658,13 @@ def _model_memory_kind(kind) -> str:
     return "conversation"
 
 
+class _AnomalyAsk:
+    """An explicit ask for the anomaly log. It is no longer in every prompt
+    (ruling 2026-12-15), so it is read here, deterministically, on request."""
+    module = "anomalies"
+    handler = "list"
+
+
 class _NameAsk:
     """"What's my name?" — answered from about_user.name, never by the model."""
     module = "user_name"
@@ -2730,6 +2737,8 @@ async def _dispatch_claim(claim, user_msg: str, session_id: str = "",
     if claim.module == "memory_fact":
         return await asyncio.to_thread(_remember_explicit_fact, claim.fact,
                                        session_id, device)
+    if claim.module == "anomalies":
+        return memory.anomaly_answer()
     if claim.module == "user_name":
         if claim.handler == "ask":
             return remember_intent.name_answer(
@@ -4014,6 +4023,8 @@ async def _run_chat_pipeline(body: dict, request: Request):
                                   verified_device(request) or "nyx")
     elif user_msg and remember_intent.is_name_question(user_msg):
         _early_claim = _NameAsk()
+    elif user_msg and is_anomaly_question(user_msg):
+        _early_claim = _AnomalyAsk()
     elif _fact_req:
         _early_claim = _FactClaim(_fact_req)
     elif not _early_claim and user_msg:

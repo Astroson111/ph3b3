@@ -20,6 +20,19 @@ DEFAULT_MEMORY = {
     "last_seen": None,
 }
 
+# An explicit ask for the anomaly log. Narrow on purpose: the word "anomaly"
+# plus a request to see, list or count them.
+import re as _re
+_ANOMALY_ASK_RE = _re.compile(
+    r"\b(?:show|list|read|tell\s+me(?:\s+about)?|what(?:'s|\s+are|\s+is)?|any|how\s+many|"
+    r"have\s+you\s+(?:logged|recorded|seen))\b[\w\s'?,]{0,40}?\banomal(?:y|ies)\b"
+    r"|\banomal(?:y|ies)\s+log\b", _re.I)
+
+
+def is_anomaly_question(text: str) -> bool:
+    return bool(_ANOMALY_ASK_RE.search((text or "").replace("’", "'")))
+
+
 class MemoryModule:
     def __init__(self):
         MEMORY_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -84,10 +97,11 @@ class MemoryModule:
             lines.append("\nPatterns I have noticed:")
             for p in self.memory["patterns"][-5:]:
                 lines.append(f"  - {p}")
-        if self.memory["anomalies"]:
-            lines.append(f"\nAnomalies logged: {len(self.memory['anomalies'])} total.")
-            last = self.memory["anomalies"][-1]
-            lines.append(f"  Last: {last.get('description','unknown')}")
+        # ANOMALIES ARE NOT IN THE PROMPT (ruling 2026-12-15). The last entry
+        # rode every turn, and a July 11 "Ready to board, take off" line leaked
+        # into her replies for months ("Here is the prompt I received from my
+        # creator…"). The log itself is investigation data and is untouched; it
+        # is read on an explicit ask (anomaly_answer) or via recall_memory.
         if self.memory["reminders"]:
             lines.append("\nReminders:")
             for r in self.memory["reminders"]:
@@ -135,6 +149,20 @@ class MemoryModule:
         self.memory["reminders"].append(reminder)
         self._save()
         return f"Reminder set: {reminder}"
+
+    def anomaly_answer(self, limit: int = 5) -> str:
+        """The anomaly log, read on an explicit ask. Newest first, dated, and
+        worded as a LOG — what was recorded, not something she is perceiving."""
+        items = list(self.memory.get("anomalies") or [])
+        if not items:
+            return "I haven't logged any anomalies."
+        recent = items[-limit:][::-1]
+        lines = [f"{len(items)} anomal{'y' if len(items) == 1 else 'ies'} in my log"
+                 + (f", newest {len(recent)}:" if len(items) > len(recent) else ":")]
+        for a in recent:
+            lines.append(f"- {str(a.get('time', ''))[:16].replace('T', ' ')} "
+                         f"({a.get('source', 'unknown')}): {a.get('description', '')}")
+        return "\n".join(lines)
 
     def recall(self, topic):
         topic_lower = topic.lower()
