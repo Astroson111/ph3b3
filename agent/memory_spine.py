@@ -200,15 +200,20 @@ class MemorySpine:
                  role: str = "user", kind: str = "conversation",
                  metadata: dict | None = None) -> str:
         """Store a memory and return its id immediately. The embedding + vector
-        # SANDBOX: a smoke battery must leave nothing in her memory.
-        # Checked against the context flag AND the session id, because a
-        # write can be queued from a thread that lost the context.
-        if sandbox.active() or sandbox.is_smoke_session(session_id):
-            sandbox.would("remember", (text or "")[:120])
-            return ""
         insert are queued on the background worker, so the caller never waits on
         the model. The memory is recallable within moments (once the embed lands).
         """
+        # SANDBOX: a smoke battery must leave nothing in her memory.
+        # Checked against the context flag AND the session id, because a
+        # write can be queued from a thread that lost the context.
+        #
+        # 2026-12-15: this block used to sit INSIDE the docstring above, so it
+        # was text, not code — the guard never ran (769 smoke rows reached the
+        # live store). tests/test_memory_write_discipline.py fails if it is
+        # ever inert again.
+        if sandbox.active() or sandbox.is_smoke_session(session_id):
+            sandbox.would("remember", (text or "")[:120])
+            return ""
         text = (text or "").strip()
         if not text:
             raise ValueError("cannot remember empty text")

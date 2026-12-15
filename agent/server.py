@@ -227,6 +227,7 @@ import herakles                  # GPU eviction — explicit ask only, never aut
 import pythagoras                # sacred geometry — CPU only, no lock, no ComfyUI
 import calliope                  # speech renders — Piper/CPU, lives in the Amphion pane
 import amphion                    # song generation (ACE-Step 1.5) — Morpheus's sibling (shares gpu_lock + floor)
+import remember_intent            # explicit "remember that…" — the only chat route to a durable fact
 import orpheus                    # karaoke: stems, word-timed lyrics, the stage. NO floor import by design.
 import metis                      # web-search egress (SearXNG); first deliberate-egress module
 import atalanta                   # sports results egress (ESPN); SETTLED GAMES ONLY
@@ -1620,9 +1621,14 @@ async def execute_tool(name, args, device="nyx", session_id=""):
             # /chat request), so a thread started on Iris is attributable to iris
             # and cross-device recall works. Falls back to a model-supplied
             # session_id if one was passed, else the request's session.
+            # The MODEL may not decide what is permanent (ruling 2026-12-15).
+            # fact/state from a tool call are downgraded to conversation (30-day
+            # TTL) and logged; durable facts come only from an explicit user ask
+            # (remember_intent) or an operator REST write.
+            _kind = _model_memory_kind(args.get("kind", "conversation"))
             _mid = mem_spine.remember(args["text"], source_device=(device or "nyx"),
                                       session_id=(args.get("session_id") or session_id),
-                                      role="assistant", kind=args.get("kind", "conversation"))
+                                      role="assistant", kind=_kind)
             result = f"Saved to shared memory (id {_mid[:8]})."
         elif name == "recall":
             result = _format_recall(mem_spine.recall(args["query"], top_k=int(args.get("top_k", 5))))
@@ -2622,10 +2628,47 @@ class _TriagePass:
     missing = ()
 
 
+MODEL_MEMORY_KINDS = frozenset({"conversation", "observation"})
+
+
+def _model_memory_kind(kind) -> str:
+    """What a MODEL-called remember may write. Anything else is downgraded."""
+    k = str(kind or "conversation").strip().lower()
+    if k in MODEL_MEMORY_KINDS:
+        return k
+    log.warning("[mnemosyne] MODEL_KIND_DOWNGRADED %r -> conversation (facts are explicit-only)", k)
+    return "conversation"
+
+
+class _FactClaim:
+    """A turn that explicitly asks her to remember something (remember_intent).
+    Shaped like an intent_registry Claim so the dispatch path is the same."""
+    module = "memory_fact"
+    handler = "remember_fact"
+
+    def __init__(self, fact: str):
+        self.fact = fact
+
+
+def _remember_explicit_fact(fact: str, session_id: str, device: str) -> str:
+    """Write an explicit user fact (kind=fact, no TTL) and confirm it by name.
+    The confirmation is spoken like any answer, so the user hears what was saved."""
+    mid = mem_spine.remember(fact, source_device=(device or "nyx"),
+                             session_id=session_id or "default", role="user",
+                             kind="fact", metadata={"via": "explicit_remember"})
+    if not mid:                                   # sandbox / smoke session
+        return "Sandbox: not remembered."
+    log.info("[mnemosyne] FACT_WRITE explicit id=%s text=%r", mid[:8], fact[:120])
+    return remember_intent.confirmation(fact)
+
+
 async def _dispatch_claim(claim, user_msg: str, session_id: str = "",
                           device: str = "") -> str:
     """Route a claimed turn to its owning module. Grows by module key, never by a
     branch inside the request path."""
+    if claim.module == "memory_fact":
+        return await asyncio.to_thread(_remember_explicit_fact, claim.fact,
+                                       session_id, device)
     if claim.module == "self_knowledge":
         if claim.handler == "text_editing":
             # A STAGED DOCUMENT turns "can you fix the text?" into a request
@@ -3884,7 +3927,12 @@ async def _run_chat_pipeline(body: dict, request: Request):
         except Exception:
             _story_claim = False       # a lookup fault must not gate the turn
 
+    # An explicit "remember that…" outranks every registered claim: "remember
+    # that the weather app is broken" is a memory request, not a forecast.
     _early_claim = intent_registry.resolve(user_msg)
+    _fact_req = remember_intent.extract(user_msg) if user_msg else None
+    if _fact_req:
+        _early_claim = _FactClaim(_fact_req)
     # A camera request is answerable BY CONSTRUCTION — the same exemption a named
     # story gets. Triage sits ahead of the vision routing below, and on
     # "Can you see me now?" it held the turn and asked the USER to describe their
@@ -5313,10 +5361,19 @@ async def camera_move(body: dict):
 # embeddings; recall is deliberately NOT scoped to the calling device.
 
 @app.post("/mnemosyne/remember")
-async def mnemosyne_remember(body: dict):
+async def mnemosyne_remember(request: Request, body: dict):
     text = str(body.get("text", "")).strip()
     if not text:
         raise HTTPException(status_code=400, detail="text required")
+    # A durable fact needs the OPERATOR (panel session or owner Basic). A device
+    # key — Iris, Dio — authenticates as a device and may write everything else,
+    # but cannot plant a permanent memory (ruling 2026-12-15).
+    if (str(body.get("kind", "conversation")).strip().lower() == "fact"
+            and getattr(request.state, "auth_kind", None) != "human"):
+        log.warning("[mnemosyne] REST fact write refused for auth_kind=%s device=%s",
+                    getattr(request.state, "auth_kind", None), claimed_device(request) or "-")
+        raise HTTPException(status_code=403,
+                            detail="Only the operator can write a permanent fact.")
     try:
         mid = mem_spine.remember(
             text,
