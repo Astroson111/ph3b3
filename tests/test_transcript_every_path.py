@@ -92,3 +92,63 @@ def test_logged_exactly_once(chat):
     server, send = chat
     _reply, logged = send("What's my name?")
     assert sum(1 for _s, role, _t in logged if role == "user") == 1
+
+
+# ── the empty-reply retry (Master brief A3) ──────────────────────────────────
+
+class _Resp:
+    def __init__(self, d, status=200):
+        self._d, self.status_code = d, status
+
+    def json(self):
+        return self._d
+
+    def raise_for_status(self):
+        return None
+
+
+def _fake_ollama(calls):
+    """Ollama, faked at the HTTP layer so the REAL retry code runs and the card
+    is never touched: the first tooled /api/chat comes back EMPTY, the
+    tool-less re-ask answers."""
+    class C:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def aclose(self):
+            return None
+
+        async def get(self, url, *a, **k):
+            return _Resp({"models": []})
+
+        async def post(self, url, *a, json=None, **k):
+            body = json or {}
+            calls.append(("tools" in body, len(body.get("tools") or [])))
+            if body.get("format") == "json":
+                return _Resp({"message": {"content": '{"answerable": true}'}})
+            base = {"done_reason": "stop", "prompt_eval_count": 10, "eval_count": 5}
+            if body.get("tools"):
+                return _Resp({**base, "message": {"role": "assistant", "content": ""}})
+            return _Resp({**base, "message": {"role": "assistant",
+                                              "content": "Hello from the re-ask."}})
+    return C
+
+
+def test_empty_reply_retry_is_logged(chat, monkeypatch, caplog):
+    server, send = chat
+    calls = []
+    monkeypatch.setattr(server.httpx, "AsyncClient", _fake_ollama(calls))
+    monkeypatch.setattr(server, "gate_enabled", lambda: False)
+    with caplog.at_level("WARNING"):
+        reply, logged = send("tell me something interesting about owls")
+    assert any("EMPTY first reply" in r.getMessage() for r in caplog.records), \
+        "the retry path was not exercised"
+    assert "Hello from the re-ask." in reply
+    _pair(logged, "tell me something interesting about owls")
+    assert ("phoebe", "Hello from the re-ask.") in [(r, t) for _s, r, t in logged]
