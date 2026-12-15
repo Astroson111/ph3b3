@@ -1,0 +1,20 @@
+{
+  "_comment": "Neutral stand-ins for the five turns the triage gate held or declined on 2026-12-15. Each keeps the SHAPE that tripped the gate (the judge's missing-list wording, her name with an apostrophe, in quotes, capitalised, a first-person 'I am <name>', and held first-person statements) with ordinary content. Proven equivalent: every case reproduces the original's old-code verdict (hold/decline) and is answerable on the fixed code. Every one must reach the model.",
+  "turns": [
+    {"at": "14:27:44", "verdict_then": "hold",
+     "turn": "I've already tried the settings page and the defaults they gave me only make the lag worse.",
+     "missing": ["the specific settings page you have tried", "the details of the defaults you are currently using"]},
+    {"at": "16:17:40", "verdict_then": "hold",
+     "turn": "We don't have a spare room in the house ph3b3. I should just move you and the desk into the hall",
+     "missing": ["ph3b3's name or identifier", "user's location or house"]},
+    {"at": "16:18:10", "verdict_then": "decline",
+     "turn": "I am in Ohio and you are Ph3b3. I am Sam",
+     "missing": ["the name or identifier of the world 'ph3b3' is referring to"]},
+    {"at": "16:18:38", "verdict_then": "hold",
+     "turn": "Good another reason to move you onto the new laptop",
+     "missing": ["specific reason or detail you want to move me onto your laptop"]},
+    {"at": "16:21:23", "verdict_then": "hold",
+     "turn": "I moved you to the top shelf when I was tidying up, Ph3b3. You sit higher than I originally intended. You and I both like it up there",
+     "missing": ["the specific changes you made to where I sit", "how you intended for me to be placed"]}
+  ]
+}

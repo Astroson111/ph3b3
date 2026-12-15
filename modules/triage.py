@@ -360,6 +360,24 @@ except Exception:                                      # noqa: BLE001
 
 _WORD_RE = re.compile(r"[a-z0-9']+")
 
+# ── Name/self tokens: punctuation is not part of a name ──────────────────────
+# 2026-12-15: _WORD_RE keeps apostrophes, so the judge's own wording of her
+# name never matched SELF_NAMES — "ph3b3's name or identifier" tokenised to
+# "ph3b3's", and "the world 'ph3b3' is referring to" to "'ph3b3'". Tier 0
+# missed both; the quoted form then matched _NAMED_RE and a plain introduction
+# ("…you are Ph3b3. I am <name>") was DECLINED as an absent named work. Every name
+# and self check goes through this instead: quotes and possessives stripped
+# first, so ph3b3, ph3b3's, 'ph3b3' and "Ph3b3" are all her.
+_QUOTE_CHARS_RE = re.compile(r"[\"'‘’‚‛“”„‟`´]")
+_POSSESSIVE_RE = re.compile(r"(?<=\w)['’]s\b", re.I)
+_BARE_WORD_RE = re.compile(r"[a-z0-9]+")
+
+
+def _name_tokens(text: str) -> list:
+    t = _POSSESSIVE_RE.sub("", (text or "").lower())
+    t = _QUOTE_CHARS_RE.sub(" ", t)
+    return _BARE_WORD_RE.findall(t)
+
 
 # ── Tier 0b: the missing thing is HERS ───────────────────────────────────────
 #
@@ -437,15 +455,18 @@ def _is_self_subject(item: str, turn: str = "") -> bool:
     """
     if turn and _SECOND_PERSON_SELF_RE.search(turn):
         return True
-    words = [w for w in _WORD_RE.findall((item or "").lower())
-             if w not in _SELF_STOPWORDS]
+    words = [w for w in _name_tokens(item) if w not in _SELF_STOPWORDS]
     if not words:
         return False
-    return all(w in SELF_VOCAB for w in words)
+    return all(w in SELF_VOCAB or w in SELF_NAMES for w in words)
 
 
 def _is_self(text: str) -> bool:
-    return bool(SELF_NAMES & set(_WORD_RE.findall((text or "").lower())))
+    toks = _name_tokens(text)
+    if SELF_NAMES & set(toks):
+        return True
+    joined = " " + " ".join(toks) + " "          # multi-word names ("fee bee")
+    return any(" " in n and f" {n} " in joined for n in SELF_NAMES)
 
 
 def classify(item: str, subjects=(), resolver=None, turn: str = ""):
@@ -643,6 +664,71 @@ def supplied_in_turn(missing, text: str) -> list:
 PAYLOAD_OVERRULED_COUNT = [0]   # Argus-visible with the rest
 
 
+# ── First-person and social turns are never held or declined ────────────────
+# Ruling 2026-12-15. On that day five turns that were about the SPEAKER or about
+# HER were held or declined and never reached the brain: plain first-person
+# statements came back as questions asking the user to supply details they had
+# not referred to, and "I am <name>" got "I don't have anything called that".
+# A turn about the people in the conversation has nothing fetchable for the
+# user to hand over; the brain answers it.
+#
+# The gate keeps its veto ONLY where a fetchable artifact is in play — named in
+# the turn or in the judge's own missing list (document, file, story, image,
+# job, link…). That keeps the Dunwich canary ("tell me the story of The
+# Lighthouse at Dunwich" names a story) and every real "summarize my document"
+# hold exactly as they were. A turn with no first/second-person pronoun is not
+# personal by this test and is judged as before.
+# Contractions are matched WITH the apostrophe ("we're", not "were"; "I'll",
+# not "ill") so ordinary words never read as pronouns. "im" is the one bare
+# form kept: it is how "I'm" gets typed and is not otherwise a word.
+_PERSONAL_RE = re.compile(
+    r"\b(?:i(?:'m|'ve|'d|'ll)?|im|me|my|mine|myself"
+    r"|we(?:'re|'ve|'d|'ll)?|us|our|ours|ourselves"
+    r"|you(?:'re|'ve|'d|'ll)?|your|yours|yourself|ya|u)\b")
+PERSONAL_OVERRULED_COUNT = [0]
+
+# A REQUEST is not a personal turn even when it says "me": "make me a poster
+# with readable text", "deploy this for me", "tell me about X" are asks whose
+# missing piece the user really can supply, and the gate keeps its vote on
+# them. So the rule covers STATEMENTS only: a turn that is not a question and
+# does not open (after a greeting or her name) with an imperative or a modal.
+_LEAD_SKIP = {"hey", "hi", "hello", "ok", "okay", "so", "well", "please", "and",
+              "but", "oh", "um", "uh"}
+_REQUEST_LEADS = {
+    # modals and question words
+    "can", "could", "would", "will", "should", "do", "does", "did", "is", "are",
+    "was", "what", "whats", "which", "where", "when", "who", "whose", "why",
+    "how", "hows",
+    # imperatives
+    "make", "write", "tell", "show", "give", "send", "read", "fix", "rewrite",
+    "proofread", "tighten", "edit", "summarize", "summarise", "translate",
+    "find", "search", "look", "check", "open", "play", "generate", "create",
+    "draw", "list", "explain", "describe", "compare", "help", "deploy", "run",
+    "set", "remind", "put", "add", "remove", "delete", "start", "stop", "get",
+    "bring", "load", "save", "turn", "take", "use", "let", "sing", "compose",
+}
+
+
+def _is_request(text: str) -> bool:
+    if "?" in (text or ""):
+        return True
+    toks = [w for w in _name_tokens(text) if w not in _LEAD_SKIP and w not in SELF_NAMES]
+    return bool(toks) and toks[0] in _REQUEST_LEADS
+
+
+def is_personal_turn(text: str, missing=()) -> bool:
+    """True when the turn is a STATEMENT about the speaker or her and nothing
+    fetchable is in play. Deterministic; never raises."""
+    t = (text or "").lower().replace("\u2019", "'").replace("\u2018", "'")
+    if not _PERSONAL_RE.search(t):
+        return False
+    if _is_request(text):
+        return False
+    if _FETCHABLE_RE.search(t):
+        return False
+    return not any(_FETCHABLE_RE.search(str(m or "")) for m in (missing or ()))
+
+
 def enforce_fetchable(result, subjects=(), resolver=None, text=""):
     """Three outcomes, not two. Returns the result, mutated in place.
 
@@ -660,6 +746,17 @@ def enforce_fetchable(result, subjects=(), resolver=None, text=""):
     missing = list(result.missing or [])
     if not missing:
         return result                                  # prose fallback; leave it alone
+
+    # First, before decline: a turn about the speaker or her is never held or
+    # declined (see is_personal_turn). Needs the turn text; without it the rule
+    # cannot fire and every legacy caller behaves as before.
+    if text and is_personal_turn(text, missing):
+        PERSONAL_OVERRULED_COUNT[0] += 1
+        log.warning("TRIAGE_HOLD_OVERRULED — personal turn, missing=%s", missing)
+        result.answerable = True
+        result.missing = []
+        result.question = None
+        return result
 
     res = resolver if resolver is not None else named_resolver
     verdicts = [classify(m, subjects, res, turn=text) for m in missing]
