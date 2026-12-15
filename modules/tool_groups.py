@@ -63,7 +63,9 @@ log = logging.getLogger("ph3b3.tool_groups")
 # as a sourced one.
 CORE = frozenset({
     "get_time", "weather_current",
-    "remember", "remember_fact", "add_note", "read_last_note",
+    # remember_fact left the advertised set 2026-12-15: about_user is
+    # operator-only and every model call was refused.
+    "remember", "add_note", "read_last_note",
     "add_reminder", "list_reminders", "start_timer", "pomodoro",
     "tell_joke", "roast", "speak",
     "system_status", "fleet_status",

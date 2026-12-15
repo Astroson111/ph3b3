@@ -125,7 +125,7 @@ LIGHT_TOOLS = frozenset({
     "spotify_play", "spotify_control", "spotify_now_playing",
     "network_my_ip", "network_speedtest", "network_tools_menu",
     "system_status", "gpu_status", "ollama_status",
-    "recall_memory", "remember_fact",
+    "recall_memory",
     "bluetooth_scan", "bluetooth_status",
     "add_note", "read_last_note", "search_notes",
     "web_search",   # devices (Dio/Iris) can trigger search by voice; summary speaks via TTS
@@ -1341,7 +1341,10 @@ TOOLS = [
     {"type":"function","function":{"name":"dnd_lookup","description":"Look up D&D rules spells monsters lore","parameters":{"type":"object","properties":{"query":{"type":"string"},"category":{"type":"string","default":"any"},"edition":{"type":"string","default":"5e"}},"required":["query"]}}},
     {"type":"function","function":{"name":"film_lookup","description":"Look up obscure films or get recommendations","parameters":{"type":"object","properties":{"query":{"type":"string"},"mode":{"type":"string","default":"lookup"}},"required":["query"]}}},
     {"type":"function","function":{"name":"translate_offline","description":"Translate text between languages ON THIS MACHINE (Argos Translate, no internet). Only language pairs with an installed pack work; if a pair is missing, say so plainly.","parameters":{"type":"object","properties":{"text":{"type":"string"},"target_lang":{"type":"string","description":"Target language code, e.g. 'es' Spanish, 'fr' French"},"source_lang":{"type":"string","description":"Source language code; default 'en'"}},"required":["text","target_lang"]}}},
-    {"type":"function","function":{"name":"remember_fact","description":"Remember a fact permanently","parameters":{"type":"object","properties":{"key":{"type":"string"},"value":{"type":"string"}},"required":["key","value"]}}},
+    # remember_fact is NOT advertised (ruling 2026-12-15): about_user is operator-only,
+    # so every model call was refused, costing schema tokens and inviting retries.
+    # execute_tool still refuses a hallucinated call; the operator path is
+    # POST /memory/about_user.
     {"type":"function","function":{"name":"log_anomaly","description":"Log a detected anomaly","parameters":{"type":"object","properties":{"description":{"type":"string"},"source":{"type":"string","default":"camera"}},"required":["description"]}}},
     {"type":"function","function":{"name":"recall_memory","description":"Search long-term memory","parameters":{"type":"object","properties":{"topic":{"type":"string"}},"required":["topic"]}}},
     {"type":"function","function":{"name":"remember","description":"Save a memory to Mnemosyne — Ph3b3's shared long-term memory that is visible across ALL devices (Iris, Dio, Nyx) and survives restarts. Use for anything worth recalling later: facts about the user, ongoing state, observations, or notable moments in conversation. Prefer this over remember_fact for free-form memories.","parameters":{"type":"object","properties":{"text":{"type":"string","description":"The memory to store, in natural language"},"kind":{"type":"string","enum":["conversation","fact","state","observation"],"default":"conversation","description":"conversation=dialogue, fact=stable truth, state=progress/status, observation=noticed event"}},"required":["text"]}}},

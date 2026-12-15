@@ -146,7 +146,17 @@ def test_she_can_still_be_asked_to_search_and_to_remember():
 def test_storing_a_memory_never_needs_a_trigger():
     """Failing to keep something she was asked to keep is the worse error."""
     exposed = tg.exposed_names(NAMES, "anything at all")
-    assert {"remember", "remember_fact", "add_note"} <= exposed
+    assert {"remember", "add_note"} <= exposed
+
+
+def test_remember_fact_is_never_advertised():
+    """Ruling 2026-12-15: about_user is operator-only, so the model's
+    remember_fact was refused on every call. A tool that always refuses is
+    schema tokens spent to invite a retry loop, so it is not offered at all."""
+    assert "remember_fact" not in NAMES
+    assert "remember_fact" not in tg.CORE
+    for names in tg.GROUPS.values():
+        assert "remember_fact" not in names
 
 
 def test_core_rides_a_bare_social_turn():
