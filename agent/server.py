@@ -1324,12 +1324,15 @@ def system_prompt() -> str:
     gained or lost since boot is reflected the next time someone starts talking
     to her — and so the memory context is current rather than frozen.
     """
-    return (load_soul() + _SEARCH_NUDGE + _CAPTURE_NUDGE
+    # Who she is talking with sits directly after the soul (ruling 2026-12-15),
+    # not at the end of the prompt where "name: Astro" was read past.
+    return (load_soul() + memory.as_identity() + _SEARCH_NUDGE + _CAPTURE_NUDGE
             + _self_knowledge() + memory.as_context())
 
 
 # Kept for anything that wants the boot-time value.
-SYSTEM_PROMPT = load_soul() + _SEARCH_NUDGE + _CAPTURE_NUDGE + memory.as_context()
+SYSTEM_PROMPT = (load_soul() + memory.as_identity() + _SEARCH_NUDGE + _CAPTURE_NUDGE
+                 + memory.as_context())
 
 TOOLS = [
     {"type":"function","function":{"name":"spotify_play","description":"Play music on Spotify","parameters":{"type":"object","properties":{"query":{"type":"string"},"type":{"type":"string","default":"track"}},"required":["query"]}}},

@@ -56,11 +56,25 @@ class MemoryModule:
         except Exception as e:
             log.error(f"Could not save memory: {e}")
 
+    def as_identity(self) -> str:
+        """Who she is talking with, as one plain sentence, for the TOP of the
+        prompt (directly after the soul). Ruling 2026-12-15: a "name: Astro"
+        key/value line at the very end of a 13k-char prompt was read past —
+        "What's my name?" got "I don't know your name." Empty when no name is
+        known, so she is never handed a guess."""
+        name = str((self.memory.get("about_user") or {}).get("name") or "").strip()
+        if not name:
+            return ""
+        return f"\n\nThe person you are talking with is {name}, your creator.\n"
+
     def as_context(self):
         lines = ["\n## What I Remember\n"]
-        if self.memory["about_user"]:
-            lines.append("About my creator:")
-            for key, val in self.memory["about_user"].items():
+        # The name is rendered by as_identity(), near the top. Anything else the
+        # operator has added stays here.
+        others = {k: v for k, v in (self.memory["about_user"] or {}).items() if k != "name"}
+        if others:
+            lines.append("Other things about your creator:")
+            for key, val in others.items():
                 lines.append(f"  - {key}: {val}")
         if self.memory["ongoing"]:
             lines.append("\nCurrently in progress:")
