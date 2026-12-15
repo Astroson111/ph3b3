@@ -150,6 +150,20 @@ class MemoryModule:
         self._save()
         return f"Reminder set: {reminder}"
 
+    def forget_about_user(self, key, *, operator: bool = False) -> bool:
+        """Remove one about_user key. Operator-only, like every about_user write
+        (ruling 2026-12-15); a hard delete, like forget() (Oct 7)."""
+        if sandbox.suppress("forget fact", str(key)):
+            return False
+        if not operator:
+            log.warning("ABOUT_USER_FORGET_REFUSED (non-operator) key=%r", str(key)[:60])
+            return False
+        if key not in (self.memory.get("about_user") or {}):
+            return False
+        del self.memory["about_user"][key]
+        self._save()
+        return True
+
     def anomaly_answer(self, limit: int = 5) -> str:
         """The anomaly log, read on an explicit ask. Newest first, dated, and
         worded as a LOG — what was recorded, not something she is perceiving."""

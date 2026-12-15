@@ -2691,12 +2691,44 @@ def _set_user_name(name: str, auth_kind, session_id: str, device: str) -> str:
                     auth_kind, device or "-")
         return ("I can only change the name I know you by from the panel. "
                 "Tell me there and I'll keep it.")
+    previous = (memory.memory.get("about_user") or {}).get("name")
     memory.remember_fact("name", name, operator=True)
-    mem_spine.remember(f"My name is {name}", source_device=(device or "nyx"),
-                       session_id=session_id or "default", role="user",
-                       kind="fact", metadata={"via": "explicit_name"})
+    _write_fact_superseding(f"My name is {name}", session_id, device, "explicit_name")
+    # A name stated before the subject rule ("I am Astro") has no " is ", so it
+    # has no subject key. Remove that exact old phrasing too, or a renamed user
+    # would be recalled under both names.
+    if previous and previous != name:
+        for r in mem_spine.recent(kind="fact", limit=500):
+            if remember_intent._norm(r["text"]) in (remember_intent._norm(f"I am {previous}"),
+                                                    remember_intent._norm(f"I'm {previous}")):
+                mem_spine.forget(id=r["id"])
     log.info("[memory] NAME_SET %r (about_user + fact)", name)
+    if previous and previous != name:
+        return f"Updated \u2014 your name is {name} (was {previous})."
     return f"Got it. I'll remember that your name is {name}."
+
+
+class _ForgetClaim:
+    """"forget that <subject>" — operator-only hard delete (ruling 2026-12-15)."""
+    module = "memory_forget"
+    handler = "forget"
+
+    def __init__(self, subject: str, auth_kind, device: str):
+        self.subject, self.auth_kind, self.device = subject, auth_kind, device
+
+
+def _forget_subject(subject: str, auth_kind, device: str) -> str:
+    if auth_kind != "human":
+        log.warning("[memory] forget refused for auth_kind=%s device=%s", auth_kind, device or "-")
+        return "Forgetting things is something you do from the panel. Ask me there."
+    rows = _facts_with_subject(subject)
+    for r in rows:
+        mem_spine.forget(id=r["id"])
+    removed = len(rows)
+    if subject == "my name" and memory.forget_about_user("name", operator=True):
+        removed += 1                               # the two stores forget together
+    log.info("[memory] FORGET subject=%r removed=%d", subject, removed)
+    return remember_intent.forget_confirmation(subject, removed)
 
 
 class _SongFollowup:
@@ -2719,15 +2751,49 @@ class _FactClaim:
         self.fact = fact
 
 
-def _remember_explicit_fact(fact: str, session_id: str, device: str) -> str:
-    """Write an explicit user fact (kind=fact, no TTL) and confirm it by name.
-    The confirmation is spoken like any answer, so the user hears what was saved."""
+def _facts_with_subject(subject: str) -> list:
+    """Live fact rows whose deterministic subject key equals `subject`, oldest first."""
+    if not subject:
+        return []
+    return [r for r in mem_spine.recent(kind="fact", limit=500)
+            if remember_intent.subject_key(r["text"]) == subject]
+
+
+def _write_fact_superseding(fact: str, session_id: str, device: str, via: str):
+    """Write an explicit fact, REPLACING any fact with the same subject key
+    (ruling 2026-12-15: hard delete of the old row, consistent with Oct 7).
+    Returns (new_id or "", the most recent replaced fact text or None,
+    unchanged: bool). Re-stating an identical fact writes nothing."""
+    subject = remember_intent.subject_key(fact)
+    old = _facts_with_subject(subject)
+    if old and remember_intent._norm(old[-1]["text"]) == remember_intent._norm(fact):
+        return "", None, True
     mid = mem_spine.remember(fact, source_device=(device or "nyx"),
                              session_id=session_id or "default", role="user",
-                             kind="fact", metadata={"via": "explicit_remember"})
-    if not mid:                                   # sandbox / smoke session
-        return "Sandbox: not remembered."
+                             kind="fact", metadata={"via": via})
+    if not mid:                                   # sandbox / smoke session: nothing written,
+        return "", None, False                    # so nothing may be deleted either
+    for r in old:
+        mem_spine.forget(id=r["id"])
+    if old:
+        log.info("[mnemosyne] FACT_SUPERSEDE subject=%r replaced=%d new=%s",
+                 subject, len(old), mid[:8])
     log.info("[mnemosyne] FACT_WRITE explicit id=%s text=%r", mid[:8], fact[:120])
+    return mid, (old[-1]["text"] if old else None), False
+
+
+def _remember_explicit_fact(fact: str, session_id: str, device: str) -> str:
+    """Write an explicit user fact (kind=fact, no TTL) and confirm it by name.
+    The confirmation is spoken like any answer, so the user hears what was saved
+    — and, when it replaced an older fact on the same subject, what it replaced."""
+    mid, replaced, unchanged = _write_fact_superseding(fact, session_id, device,
+                                                       "explicit_remember")
+    if unchanged:
+        return f"I already have that: {remember_intent._second_person(fact)}."
+    if not mid:
+        return "Sandbox: not remembered."
+    if replaced:
+        return remember_intent.updated_confirmation(fact, replaced)
     return remember_intent.confirmation(fact)
 
 
@@ -2738,6 +2804,9 @@ async def _dispatch_claim(claim, user_msg: str, session_id: str = "",
     if claim.module == "memory_fact":
         return await asyncio.to_thread(_remember_explicit_fact, claim.fact,
                                        session_id, device)
+    if claim.module == "memory_forget":
+        return await asyncio.to_thread(_forget_subject, claim.subject, claim.auth_kind,
+                                       claim.device)
     if claim.module == "anomalies":
         return memory.anomaly_answer()
     if claim.module == "user_name":
@@ -4087,6 +4156,10 @@ async def _run_chat_pipeline_inner(body: dict, request: Request):
         # Her own name for the user: about_user.name AND a fact row, together.
         _early_claim = _NameClaim(_name_set, getattr(request.state, "auth_kind", None),
                                   verified_device(request) or "nyx")
+    elif user_msg and remember_intent.extract_forget(user_msg):
+        _early_claim = _ForgetClaim(remember_intent.extract_forget(user_msg),
+                                    getattr(request.state, "auth_kind", None),
+                                    verified_device(request) or "nyx")
     elif user_msg and remember_intent.is_name_question(user_msg):
         _early_claim = _NameAsk()
     elif user_msg and is_anomaly_question(user_msg):
