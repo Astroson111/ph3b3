@@ -18,9 +18,21 @@ sys.path.insert(0, str(REPO / "agent"))
 sys.path.insert(0, str(REPO / "modules"))
 
 
+def _server():
+    """The server module the suite already loaded, never a second copy.
+    Importing bare `server` after another file loaded `agent.server` executes
+    server.py twice; the second copy re-registers process-wide hooks (e.g.
+    apelles.text_edit_state) against globals other tests do not patch."""
+    import importlib
+    for name in ("agent.server", "server"):
+        if name in sys.modules:
+            return sys.modules[name]
+    return importlib.import_module("server")
+
+
 @pytest.fixture
 def chat(spine, monkeypatch):
-    import server
+    server = _server()
     from fastapi.testclient import TestClient
     logged = []
     monkeypatch.setattr(server.chat_log, "log_turn",

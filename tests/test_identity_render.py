@@ -22,6 +22,18 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "agent"))
 sys.path.insert(0, str(REPO / "modules"))
 
+
+def _server():
+    """The server module the suite already loaded, never a second copy.
+    Importing bare `server` after another file loaded `agent.server` executes
+    server.py twice; the second copy re-registers process-wide hooks (e.g.
+    apelles.text_edit_state) against globals other tests do not patch."""
+    import importlib
+    for name in ("agent.server", "server"):
+        if name in sys.modules:
+            return sys.modules[name]
+    return importlib.import_module("server")
+
 import memory_module  # noqa: E402
 
 
@@ -55,7 +67,7 @@ def test_other_operator_keys_still_render(mem):
 
 
 def test_sentence_sits_directly_after_the_soul(mem, monkeypatch):
-    import server
+    server = _server()
     monkeypatch.setattr(server, "memory", mem({"name": "Astro"}))
     p = server.system_prompt()
     soul = server.load_soul()

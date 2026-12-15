@@ -17,6 +17,18 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "agent"))
 sys.path.insert(0, str(REPO / "modules"))
 
+
+def _server():
+    """The server module the suite already loaded, never a second copy.
+    Importing bare `server` after another file loaded `agent.server` executes
+    server.py twice; the second copy re-registers process-wide hooks (e.g.
+    apelles.text_edit_state) against globals other tests do not patch."""
+    import importlib
+    for name in ("agent.server", "server"):
+        if name in sys.modules:
+            return sys.modules[name]
+    return importlib.import_module("server")
+
 import memory_module  # noqa: E402
 
 MARKER = "a kettle clicked twice with nobody in the kitchen"
@@ -40,7 +52,7 @@ def test_anomaly_not_in_context(mem):
 
 
 def test_anomaly_not_in_rendered_system_prompt(mem, monkeypatch):
-    import server
+    server = _server()
     m, _ = mem
     monkeypatch.setattr(server, "memory", m)
     assert MARKER not in server.system_prompt()
@@ -69,7 +81,7 @@ def test_not_an_ask(text):
 
 
 def test_ask_answers_from_the_log(mem, monkeypatch):
-    import server
+    server = _server()
     m, _ = mem
     monkeypatch.setattr(server, "memory", m)
     said = asyncio.run(server._dispatch_claim(server._AnomalyAsk(), "show me the anomaly log",
