@@ -2603,22 +2603,6 @@ async def _answer_weather(user_msg: str, session_id: str = "") -> str:
 
 
 
-def _music_description(msg: str) -> str:
-    """Strip the request wrapper so the model's prompt is the MUSIC, not the ask.
-    "make me a short outlaw country song with acoustic guitar" -> "a short outlaw
-    country song with acoustic guitar"."""
-    import re as _re
-    # \b after the article, or "some" eats the front of "something" and
-    # "make me something bluesy" becomes "thing bluesy" — which is then what the
-    # model is asked to compose.
-    m = _re.sub(r"^\s*(?:hey\s+\w+[,\s]*)?(?:can you\s+|could you\s+|please\s+)?"
-                r"(?:make|write|generate|create|compose|produce|give)\s+(?:me\s+)?"
-                r"(?:a|an|some|something)\b\s*",
-                "", msg.strip(), flags=_re.I)
-    m = (m or msg).strip(" .?!")
-    return m or msg.strip(" .?!")
-
-
 
 class _TriagePass:
     """What triage_gate returns when we skip it: answerable, nothing missing.
@@ -2638,6 +2622,16 @@ def _model_memory_kind(kind) -> str:
         return k
     log.warning("[mnemosyne] MODEL_KIND_DOWNGRADED %r -> conversation (facts are explicit-only)", k)
     return "conversation"
+
+
+class _SongFollowup:
+    """The reply that supplied a style after the chat path asked for one."""
+    module = "music"
+    handler = "generate_song"
+
+    def __init__(self, tags: str, seconds=None):
+        self.tags = tags
+        self.seconds = seconds
 
 
 class _FactClaim:
@@ -2718,10 +2712,19 @@ async def _dispatch_claim(claim, user_msg: str, session_id: str = "",
             return await asyncio.to_thread(_tool_list_singers)
         if claim.handler == "list_songs":
             return await asyncio.to_thread(_tool_list_songs, 5)
-        secs = amphion.parse_seconds(user_msg)          # None -> keep the default
-        req = {"description": _music_description(user_msg)}
+        # The raw turn NEVER becomes the tags (ruling 2026-12-15). Tags are
+        # composed from recognised style words; none named -> one question, and
+        # the answer renders (amphion.take_pending_style, above triage).
+        secs = getattr(claim, "seconds", None) or amphion.parse_seconds(user_msg)
+        tags = getattr(claim, "tags", None) or amphion.compose_tags(user_msg)
+        if not tags:
+            amphion.set_pending_style(session_id, secs)
+            log.info("[amphion] chat song request named no style — asking, not rendering")
+            return amphion.STYLE_QUESTION
+        req = {"description": tags}
         if secs:
             req["seconds"] = secs
+        log.info("[amphion] chat tags composed: %r", tags)
         return await _tool_generate_song(req)
     log.error("[intent] claim %r has no dispatch — falling through", claim.module)
     return None
@@ -3933,6 +3936,12 @@ async def _run_chat_pipeline(body: dict, request: Request):
     _fact_req = remember_intent.extract(user_msg) if user_msg else None
     if _fact_req:
         _early_claim = _FactClaim(_fact_req)
+    elif not _early_claim and user_msg:
+        # The answer to "what should it sound like?" — only when that question
+        # is pending for THIS session and the reply names a style.
+        _style = amphion.take_pending_style(body.get("session_id", "default"), user_msg)
+        if _style:
+            _early_claim = _SongFollowup(*_style)
     # A camera request is answerable BY CONSTRUCTION — the same exemption a named
     # story gets. Triage sits ahead of the vision routing below, and on
     # "Can you see me now?" it held the turn and asked the USER to describe their

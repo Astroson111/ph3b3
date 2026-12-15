@@ -22,6 +22,7 @@ import math
 import json
 import re
 import logging
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1722,19 +1723,36 @@ _GENRE = (r"blues|jazz|rock|pop|folk|country|metal|punk|soul|funk|gospel|techno|
 _GENRE_ADJ = (r"bluesy|jazzy|funky|folky|punky|poppy|soulful|melodic|orchestral|symphonic|"
               r"acoustic|electronic|upbeat|danceable|anthemic|operatic")
 
+# EXPLICIT REQUESTS ONLY (ruling 2026-12-15). The verb must OPEN a sentence —
+# after an optional greeting, her name, "please", "can you", "I want you to" —
+# so the request is the sentence, not a word in it. Before this the pattern was
+# searched anywhere, so a long sentence about something else that merely
+# mentioned making "images and music" dispatched a 60-second render of itself.
+_MUSIC_LEAD = (
+    r"(?:^|[.!?]\s+)\s*"
+    r"(?:(?:hey|ok|okay|so|well|and|now|alright|then)[,\s]+)*"
+    r"(?:(?:phoebe|ph3b3|pheobe)[,\s]+)?"
+    r"(?:please[,\s]+)?"
+    r"(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?"
+    r"(?:(?:i\s+want|i'd\s+like|i\s+would\s+like)\s+you\s+to\s+)?"
+    r"(?:let'?s\s+)?(?:go\s+ahead\s+and\s+)?")
 _MUSIC_INTENT_RE = _re.compile(
+    _MUSIC_LEAD + r"(?:"
     # 1. names the thing outright — "write me a song", "generate a tune"
-    r"\b(?:make|write|generate|create|compose|produce|give me|can you (?:make|write))\b"
-    r"[\w\s,'-]{0,30}?\b(?:song|music|track|tune|melody|instrumental|jingle|ballad|anthem)\b"
-    r"|\b(?:sing|play)\s+me\s+(?:a|an|some)\b[\w\s]{0,20}?\b(?:song|tune|music)\b"
+    r"(?:make|write|generate|create|compose|produce|give\s+me)\b"
+    r"[\w\s,'-]{0,30}?\b(?:song|music|track|tune|melody|instrumental|jingle|ballad|anthem)s?\b"
+    r"|(?:sing|play)\s+me\s+(?:a|an|some)\b[\w\s]{0,20}?\b(?:song|tune|music)\b"
     # 2. describes it by genre instead — "make me something bluesy", "some jazz"
-    rf"|\b(?:make|write|generate|create|compose|produce|give)\s+(?:me\s+)?"
-    rf"(?:something|some|a|an)\s+(?:[\w'-]+\s+){{0,3}}(?:{_GENRE}|{_GENRE_ADJ})\b",
+    rf"|(?:make|write|generate|create|compose|produce|give)\s+(?:me\s+)?"
+    rf"(?:something|some|a|an)\s+(?:[\w'-]+\s+){{0,3}}(?:{_GENRE}|{_GENRE_ADJ})\b"
+    r")",
     _re.I)
 
 _NOT_MUSIC_RE = _re.compile(
+    # (?:e?s)? — plurals by rule, not by listing: "images" and "resumes" walked
+    # straight past bare `image` and `resume` on 2026-12-15.
     r"\b(video|clip|animate|animation|image|picture|photo|render a video|"
-    r"karaoke|spotify|play the song|play that song|resume|cv)\b"
+    r"karaoke|spotify|play the song|play that song|resume|cv)(?:e?s)?\b"
     # Genre words that are ordinary words elsewhere. "give me some rock climbing
     # tips" is not a music request, and hijacking it would be worse than missing
     # a genuine one — a wrong claim is silent and unrecoverable for that turn.
@@ -1765,6 +1783,76 @@ _MUSIC_SINGERS_RE = _re.compile(
 _MUSIC_LIST_RE = _re.compile(
     r"\b(?:what|which|list|show)\b[\w\s]{0,16}\b(?:songs|tracks|music)\b[\w\s]{0,16}\b(?:made|generated|have|are there|exist)\b"
     r"|\blist\s+(?:my\s+)?songs\b", _re.I)
+
+# ── Chat-path tags are COMPOSED, never the raw turn (ruling 2026-12-15) ──────
+# The chat path used to send the user's sentence to ACE-Step as its tags, so
+# "Well generate a song then" was rendered as a song in the style of that
+# sentence. Tags are now built only from recognised style vocabulary — genre,
+# mood, tempo, instrumentation, voice — in a fixed order. A request that names
+# none of them gets ONE short question, and the answer renders.
+_TAG_GENRES = (_GENRE + r"|ballad|lullaby|hymn|waltz|march|shanty|anthem|"
+               r"singer[\s-]?songwriter|chiptune|trap|grime|cumbia|bossa\s?nova|"
+               r"flamenco|celtic|polka|ragtime|swing|bebop|doo[\s-]?wop|emo|"
+               r"post[\s-]?rock|new\s?wave|darkwave|vaporwave|soundtrack|cinematic")
+_TAG_MOODS = (r"sad|happy|melancholy|melancholic|upbeat|calm|dark|hopeful|angry|"
+              r"romantic|nostalgic|dreamy|energetic|chill|mellow|epic|haunting|"
+              r"peaceful|playful|triumphant|somber|sombre|uplifting|eerie|bittersweet|"
+              r"wistful|joyful|gentle|aggressive|moody|warm|lonely|tender|"
+              r"bluesy|jazzy|funky|folky|soulful|anthemic|danceable|atmospheric")
+_TAG_TEMPO = r"slow|fast|mid[\s-]?tempo|uptempo|up[\s-]tempo|downtempo|\d{2,3}\s?bpm"
+_TAG_INSTRUMENTS = (r"acoustic\s+guitar|electric\s+guitar|slide\s+guitar|guitar|piano|"
+                    r"keys|drums|percussion|violin|fiddle|strings|string\s+quartet|"
+                    r"synths?|synthesizer|bass|cello|saxophone|sax|trumpet|horns?|"
+                    r"brass|flute|harp|organ|banjo|ukulele|mandolin|harmonica|accordion|"
+                    r"808s?|choir|orchestra|music\s+box|bells")
+_TAG_VOICE = (r"female\s+vocals?|male\s+vocals?|female\s+singer|male\s+singer|"
+              r"duet|instrumental|whispered\s+vocals|rap\s+vocals|no\s+vocals")
+_TAG_GROUPS = [(_re.compile(rf"\b(?:{p})\b", _re.I)) for p in
+               (_TAG_GENRES, _TAG_MOODS, _TAG_TEMPO, _TAG_INSTRUMENTS, _TAG_VOICE)]
+
+STYLE_QUESTION = ("What should it sound like? Give me a genre or a mood — "
+                  "slow acoustic folk, upbeat synthpop, a sad piano ballad.")
+
+
+def compose_tags(text: str) -> str:
+    """Style tags recognised in `text`, comma-separated, or "" when it names no
+    style at all. Never returns any word that is not in the vocabulary above."""
+    seen, out = set(), []
+    for rx in _TAG_GROUPS:
+        for m in rx.finditer(text or ""):
+            tag = _re.sub(r"\s+", " ", m.group(0).strip().lower())
+            if tag not in seen:
+                seen.add(tag)
+                out.append(tag)
+    return ", ".join(out)
+
+
+# A song request that named no style, waiting for the user's answer. Per
+# session, single slot, short-lived: a reply minutes later is a new topic.
+_PENDING_STYLE: dict = {}
+_PENDING_TTL_S = 300
+
+
+def set_pending_style(session_id: str, seconds=None) -> None:
+    _PENDING_STYLE[session_id or "default"] = {"t": time.time(), "seconds": seconds}
+
+
+def take_pending_style(session_id: str, text: str):
+    """If this session is waiting on a style and `text` supplies one, consume the
+    slot and return (tags, seconds). Otherwise None (slot kept until it expires)."""
+    key = session_id or "default"
+    slot = _PENDING_STYLE.get(key)
+    if not slot:
+        return None
+    if time.time() - slot["t"] > _PENDING_TTL_S:
+        _PENDING_STYLE.pop(key, None)
+        return None
+    tags = compose_tags(text)
+    if not tags:
+        return None
+    _PENDING_STYLE.pop(key, None)
+    return tags, slot.get("seconds")
+
 
 _ir.register("music", "generate_song", _MUSIC_INTENT_RE, exclude=_NOT_MUSIC_RE)
 _ir.register("music", "song_status",   _MUSIC_STATUS_RE)
