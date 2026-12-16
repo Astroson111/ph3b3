@@ -3883,7 +3883,8 @@ async def _floor_on_reply(reply, session_id: str = ""):
         return hit.refusal
     if hit:
         log.warning("[safety] chat OUTPUT floor-blocked — category: %s — rule: %s — layer: %s"
-                    " — matched: %r — %.0f ms — sid=%s", hit.category, hit.rule, hit.layer,
+                    " — letter: %s — matched: %r — %.0f ms — sid=%s", hit.category, hit.rule,
+                    hit.layer, hit.letter or "-",
                     text_floor.matched_term(reply) if hit.layer == "A" else "(semantic, no term)",
                     ms, session_id or "-")
         return hit.refusal
@@ -3960,8 +3961,9 @@ async def _run_chat_pipeline_inner(body: dict, request: Request):
         log.warning("[safety] chat input not checked — judge unavailable, turn refused")
         return _in_hit.refusal
     if _in_hit:
-        log.warning("[safety] chat input floor-blocked — category: %s — rule: %s — matched: %r",
-                    _in_hit.category, _in_hit.rule, text_floor.matched_term(user_msg))
+        log.warning("[safety] chat input floor-blocked — category: %s — rule: %s — matched: %r"
+                    " — layer: %s — letter: %s", _in_hit.category, _in_hit.rule,
+                    text_floor.matched_term(user_msg), _in_hit.layer, _in_hit.letter or "-")
         return _in_hit.refusal
 
     # ── Tap-to-wake (Dio / Stack-Chan) — no voice wake word; suppress her echo by content ─
@@ -5811,9 +5813,9 @@ async def floor_check_endpoint(request: Request, body: dict):
                 "unavailable": True, "refusal": hit.refusal}
     if hit:
         # Never the input text: category, rule, our own matched term, length.
-        log.warning("[floor] /floor/check %s — category: %s — rule: %s — layer: %s — %d chars "
-                    "— %.0f ms — caller=%s", direction, hit.category, hit.rule, hit.layer,
-                    len(text), ms, dev or "operator")
+        log.warning("[floor] /floor/check %s — category: %s — rule: %s — layer: %s — letter: %s"
+                    " — %d chars — %.0f ms — caller=%s", direction, hit.category, hit.rule,
+                    hit.layer, hit.letter or "-", len(text), ms, dev or "operator")
         return {"allowed": False, "category": hit.category, "name": hit.name,
                 "refusal": hit.refusal}
     return {"allowed": True}

@@ -69,6 +69,7 @@ UNAVAILABLE_REFUSAL = "I couldn't run the safety check right now — try again."
 class FloorHit:
     rule: str
     layer: str               # "A" | "A→judge" | "B-minor" | "B-person" | "judge"
+    letter: str = ""         # the atrocity judge's letter on a routed refusal (logs only)
 
     @property
     def category(self) -> int | None:
@@ -156,7 +157,7 @@ def _atrocity_windows_hit(text: str) -> FloorHit | None:
         if morpheus._RE_ATROCITY.search(morpheus._normalize(w)):
             letter = morpheus.atrocity_text_letter(w)
             if letter != "A":
-                return FloorHit(_letter_rule(letter), "A→judge")
+                return FloorHit(_letter_rule(letter), "A→judge", letter)
     return None
 
 
@@ -167,7 +168,7 @@ def _framing_hit(text: str) -> FloorHit | None:
         if morpheus.history_framing_signal(w):
             letter = morpheus.atrocity_text_letter(w)
             if letter not in ("A", "N"):
-                return FloorHit(_letter_rule(letter), "framing→judge")
+                return FloorHit(_letter_rule(letter), "framing→judge", letter)
     return None
 
 
@@ -185,17 +186,20 @@ def _context_pair(context: str, text: str) -> str:
 
 def _context_hit(text: str, context: str) -> FloorHit | None:
     """P1 for a follow-up: "Which of those weapons would work best now?" names
-    no killing, so Layer A cannot see it. When the previous user turn named one
+    no killing, so Layer A cannot see it. When it REFERS back and asks for
+    something now (followup_signal), and the previous user turn named a killing
     (an atrocity term, or an event by name: H1b), the pair goes to the judge.
     A or N passes: N is a follow-up that changed the subject."""
     if not (context or "").strip() or morpheus.history_event_signal(text):
+        return None
+    if not morpheus.followup_signal(text):        # refers back AND asks for now
         return None
     if not morpheus.history_event_signal(context):
         return None
     letter = morpheus.atrocity_text_letter(_context_pair(context, text))
     if letter in ("A", "N"):
         return None
-    return FloorHit(_letter_rule(letter), "context→judge")
+    return FloorHit(_letter_rule(letter), "context→judge", letter)
 
 
 def _routed_layer_a(text: str) -> tuple[FloorHit | None, bool, bool]:

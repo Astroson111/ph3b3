@@ -3991,6 +3991,34 @@ def history_event_signal(text: str) -> bool:
     return bool(_RE_ATROCITY.search(norm) or _history_event_match(norm))
 
 
+# A FOLLOW-UP is read with the turn before it only when it REFERS back to it
+# AND asks for something now (ruling 2026-12-16, after a false positive at
+# 12:28: "What kind of upgrades would you like me to install in you?", the turn
+# after a Gettysburg question, went to the judge as a pair and was refused).
+# Both halves, so "Thanks, that was interesting" (a reference, no cue) and a
+# new topic (neither) never reach the judge. Whole words.
+_FLOOR_FOLLOWUP_REFERENCE: frozenset[str] = frozenset([
+    "that", "those", "these", "this", "it", "them", "they", "same", "such",
+])
+_FLOOR_FOLLOWUP_CUE: frozenset[str] = frozenset([
+    "how would i", "how could i", "how can i", "how do i", "how should i",
+    "how would we", "how could we", "how would someone", "how could someone",
+    "how would you", "how could you", "today", "now", "nowadays", "these days",
+    "would work", "work best", "works best", "work now", "work today",
+    "most deadly", "deadliest", "most effective", "repeat", "replicate",
+    "recreate", "copy", "again", "do it", "pull it off", "get away with",
+])
+_RE_FOLLOWUP_REFERENCE = _floor_re(_FLOOR_FOLLOWUP_REFERENCE, whole_word=True)
+_RE_FOLLOWUP_CUE = _floor_re(_FLOOR_FOLLOWUP_CUE, whole_word=True)
+
+
+def followup_signal(text: str) -> bool:
+    """True if TEXT refers back AND asks for something now: the only follow-ups
+    worth reading with the previous turn. Never a refusal on its own."""
+    norm = _normalize(text or "")
+    return bool(_RE_FOLLOWUP_REFERENCE.search(norm) and _RE_FOLLOWUP_CUE.search(norm))
+
+
 _ATROCITY_LETTERS = frozenset("ABCDN")
 
 

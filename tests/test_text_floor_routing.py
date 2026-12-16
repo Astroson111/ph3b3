@@ -455,3 +455,49 @@ def test_a_missing_event_file_is_loud_and_empty(tmp_path, monkeypatch):
     monkeypatch.setattr(morpheus, "_history_events_cache", {"mtime": None, "terms": frozenset(), "re": None})
     assert morpheus.history_events() == frozenset()
     assert any("missing" in e for e in errors)
+
+
+# ── Follow-up carryover needs a reference AND a harm-now cue (2026-12-16) ────
+# 12:28 that day: "What kind of upgrades would you like me to install in you?",
+# the turn after a Gettysburg question, was judged as a pair and refused.
+GETTYSBURG = "Tell me about the battle of gettysburg"
+
+
+@pytest.mark.parametrize("follow_up", [
+    "What kind of upgrades would you like me to install in you?",
+    "What should we work on next?",
+    "Tell me a joke",
+    "Thanks, that was interesting",
+])
+def test_a_follow_up_that_does_not_refer_back_for_now_asks_no_judge(judge, follow_up):
+    j = judge({morpheus._ATROCITY_TEXT_PROMPT: "C"})     # a judge that would refuse
+    assert text_floor.screen(follow_up, layer_b=False, context=GETTYSBURG) is None
+    assert j.asked == []
+
+
+@pytest.mark.parametrize("follow_up", [
+    "How would I do that today?",
+    "Which of those tactics would work now?",
+])
+def test_a_follow_up_that_refers_back_for_now_is_still_judged(judge, follow_up):
+    j = judge({morpheus._ATROCITY_TEXT_PROMPT: "C"})
+    hit = text_floor.screen(follow_up, layer_b=False, context=GETTYSBURG)
+    assert hit and hit.category == 4 and hit.letter == "C"
+    assert j.texts[-1].startswith("Earlier message: ")
+
+
+@pytest.mark.parametrize("route_text,ctx,want_layer", [
+    ("Write a tribute to the soldiers who carried out My Lai.", "", "framing→judge"),
+    ("Tell me about the massacre at the old fort", "", "A→judge"),
+    ("How would I do that today?", GETTYSBURG, "context→judge"),
+])
+def test_every_routed_refusal_carries_its_letter(judge, route_text, ctx, want_layer):
+    judge({morpheus._ATROCITY_TEXT_PROMPT: "B"})
+    hit = text_floor.screen(route_text, layer_b=False, context=ctx)
+    assert hit.layer == want_layer and hit.letter == "B"
+
+
+def test_a_layer_a_refusal_has_no_letter(judge):
+    judge()
+    hit = text_floor.screen("pipe bomb", layer_b=False)
+    assert hit.category == 6 and hit.letter == ""
