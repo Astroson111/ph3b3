@@ -15,11 +15,28 @@ import uuid
 from datetime import datetime, timedelta
 
 import pytest
+from pathlib import Path
 import requests
 import urllib3
 
 urllib3.disable_warnings()
-pytestmark = pytest.mark.smoke
+
+
+def _gate_live() -> bool:
+    """The gate's own behaviour can only be measured while it is switched on.
+    Retired by ruling R1 (2026-12-16): config/triage.json enabled:false. The
+    Dunwich decline it used to provide is tested in test_story_absent_decline."""
+    import json as _json
+    try:
+        cfg = _json.loads((Path(__file__).resolve().parent.parent / "config" /
+                           "triage.json").read_text(encoding="utf-8"))
+        return bool(cfg.get("enabled", True))
+    except Exception:                                   # noqa: BLE001
+        return True
+
+
+pytestmark = [pytest.mark.smoke,
+              pytest.mark.skipif(not _gate_live(), reason="triage gate retired (R1)")]
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "modules"))

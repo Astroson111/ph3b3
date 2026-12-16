@@ -111,3 +111,66 @@ def offer_line(name: str) -> str:
 def announce_line() -> str:
     """Said with an invented story, so it is never mistaken for canon."""
     return "This one's new — not from the shelf."
+
+
+# ── A retell of a work she does not have (ruling R1, 2026-12-16) ─────────────
+# Moved here from the triage gate, which is retired. The gate's one useful
+# verdict was this: "Tell me The Lighthouse at Dunwich again" names a work the
+# shelf does not have, and with nothing stopping her she invented one (a
+# different one every time, 2026-09-23 and 09-25). That needs no judge: the
+# turn's SHAPE says "an existing work", the stores say whether it exists.
+#
+# Only shapes that can only mean a work she holds: "<title> again", "read /
+# recite / retell me <title>", "the story of <title> ... again", "what happens
+# in <title>", "how does <title> end". NOT "tell me the story of <name>" on its
+# own: that is also how people ask for history ("the story of Wounded Knee"),
+# and a store lookup cannot tell a missing title from a real event.
+_LEAD = r"^\s*(?:(?:phoebe|ph3b3)\s*[,!]?\s+)?(?:(?:can|could|would|will)\s+you\s+|please\s+)?"
+_RETELL_SHAPES = (
+    # tell me <title> again / tell me the story of <title> again
+    (re.compile(_LEAD + r"(?:tell|read|recite|retell)\s+(?:me\s+|us\s+)?"
+                r"(?:the\s+story\s+of\s+)?(?P<t>.+?)\s+again\s*[.?!]*\s*$", re.I), 1),
+    # read / recite / retell me <title>
+    (re.compile(_LEAD + r"(?:read|recite|retell)\s+(?:me|us)\s+(?P<t>.+?)\s*[.?!]*\s*$", re.I), 1),
+    # what happens in <title> / how does <title> end: also ordinary English
+    # ("what happens in Vegas"), so the title must be quoted or 2+ words.
+    (re.compile(r"\bwhat\s+happens\s+in\s+(?P<t>.+?)\s*[.?!]*\s*$", re.I), 2),
+    (re.compile(r"\bhow\s+does\s+(?P<t>.+?)\s+end\b", re.I), 2),
+)
+_QUOTED_RE = re.compile(r"^[\"'\u201c\u2018](.{3,}?)[\"'\u201d\u2019]$")
+_TITLE_RUN_RE = re.compile(
+    r"^[A-Z][\w'-]*(?:\s+(?:of|at|the|and|in|on|a|an|for|to)\s+[A-Z][\w'-]*"
+    r"|\s+[A-Z][\w'-]*)*$")
+
+
+def _as_title(raw: str, min_words: int) -> str | None:
+    t = raw.strip().strip(" .,!?")
+    q = _QUOTED_RE.match(t)
+    if q:
+        return q.group(1).strip()
+    if _TITLE_RUN_RE.match(t) and len(t.split()) >= min_words:
+        return t
+    return None
+
+
+def retell_title(text: str) -> str | None:
+    """The title a retell-shaped ask names, or None. Invention never retells.
+    The title must sit right where the shape puts it and look like a title
+    (quoted, or a run of capitalised words), so "tell me about the Titanic
+    again" and "read me the next part" are not retells of a work."""
+    t = (text or "").strip()
+    if not t or is_invention(t):
+        return None
+    for rx, min_words in _RETELL_SHAPES:
+        m = rx.search(t)
+        if m:
+            title = _as_title(m.group("t"), min_words)
+            if title:
+                return title
+    return None
+
+
+def decline_line(title: str) -> str:
+    """Said instead of a retell of a work she does not have. Never improvised."""
+    return (f"I don't have anything called {title} — it isn't on my shelf or in "
+            "what I've filed. I'd rather tell you that than make one up.")

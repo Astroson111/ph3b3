@@ -283,6 +283,7 @@ _SERVER_LOOP = None          # set in lifespan; read by worker-thread helpers
 @asynccontextmanager
 async def lifespan(app):
     memory.confirm_boot()
+    _note_triage_state(gate_enabled())   # the gate's state, once, at boot (R1b)
     _missing_req = voices.voices_missing_required()
     if _missing_req:                    # display_name + sample_text are required
         log.error("Voices missing REQUIRED fields (will fail synth check): %s", _missing_req)
@@ -2611,6 +2612,21 @@ async def _answer_weather(user_msg: str, session_id: str = "") -> str:
 
 
 
+_TRIAGE_STATE: list = [None]
+
+
+def _note_triage_state(enabled: bool) -> None:
+    """Log the gate's state once at boot and once on each change (ruling R1b:
+    off is the default now, so a warning on every turn would be noise)."""
+    if _TRIAGE_STATE[0] is not enabled:
+        _TRIAGE_STATE[0] = enabled
+        if enabled:
+            log.info("TRIAGE_ON — clarification gate enabled (config/triage.json)")
+        else:
+            log.info("TRIAGE_OFF — clarification gate disabled (config/triage.json or "
+                     "PH3B3_TRIAGE=off); the story path declines absent works itself")
+
+
 class _TriagePass:
     """What triage_gate returns when we skip it: answerable, nothing missing.
     Used only for turns a module has already claimed."""
@@ -4162,6 +4178,21 @@ async def _run_chat_pipeline_inner(body: dict, request: Request):
         except Exception:
             _story_claim = False       # a lookup fault must not gate the turn
 
+    # ── A retell of a work she does not have: decline, deterministically ─────
+    # Ruling R1 (2026-12-16) retired the triage gate; this was the one verdict
+    # of its that earned its keep (the Dunwich canary: asked to retell a title
+    # the shelf does not have, she invented a different work every time). The
+    # turn's SHAPE says "an existing work" (story_intent.retell_title) and the
+    # stores say whether it exists. No judge, so no wrong verdict to have.
+    if user_msg and not _invention and not _story_claim:
+        _absent_title = story_intent.retell_title(user_msg)
+        if _absent_title and not _triage_named_resolver(_absent_title):
+            log.info("[story] retell of a work not on the shelf — declined: %r", _absent_title)
+            _decline = story_intent.decline_line(_absent_title)
+            session.add("user", user_msg)
+            session.add("assistant", _decline)
+            return _decline
+
     # An explicit "remember that…" outranks every registered claim: "remember
     # that the weather app is broken" is a memory request, not a forecast.
     _early_claim = intent_registry.resolve(user_msg)
@@ -4261,9 +4292,10 @@ async def _run_chat_pipeline_inner(body: dict, request: Request):
                  _tri.SKIP_PHATIC_COUNT[0])
         _triage = _TriagePass()
     elif not gate_enabled():
-        log.warning("TRIAGE_OFF — gate bypassed by config; turns pass unguarded")
+        _note_triage_state(False)           # one line when it goes off, not one per turn
         _triage = _TriagePass()
     else:
+        _note_triage_state(True)
         _triage = (_TriagePass() if (_early_claim or _story_claim or _vision_claim)
                    else await triage_gate(user_msg, _triage_context(session.messages()),
                                           manifest=_manifest))

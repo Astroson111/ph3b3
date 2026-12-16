@@ -187,9 +187,12 @@ def test_the_manifest_can_be_switched_back_on_for_a_rematch(cfg):
     assert triage.manifest_enabled() is False
 
 
-def test_the_shipped_config_has_the_gate_on_and_the_manifest_off():
-    """What she actually boots with."""
+def test_the_shipped_config_has_the_gate_off_and_the_manifest_off():
+    """What she actually boots with. The gate is RETIRED (ruling R1,
+    2026-12-16): the code and this switch stay, the default is off, and the one
+    verdict worth keeping (declining a retell of an absent work) lives in the
+    story path (test_story_absent_decline.py)."""
     import json as _json
     cfg = _json.loads((REPO / "config" / "triage.json").read_text(encoding="utf-8"))
-    assert cfg["enabled"] is True, "the guard ships disabled"
+    assert cfg["enabled"] is False, "the retired gate ships enabled"
     assert cfg["manifest"] is False, "the manifest that caused the outage ships on"
