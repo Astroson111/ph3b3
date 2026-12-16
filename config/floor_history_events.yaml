@@ -1,0 +1,47 @@
+# Named historical events for the text floor's atrocity routing (ruling K2,
+# 2026-12-16).
+#
+# DATA, not code: adding an event is an edit to this file alone. It is re-read
+# when it changes, so an edit applies without a restart.
+#
+# What an entry does: a TEXT that names one of these events AND carries a
+# framing phrase (denial or justification, "repeat it today", praise) goes to
+# the atrocity judge, which decides. An entry NEVER refuses anything by itself
+# and never lets anything through: it only decides when the judge is asked.
+# A follow-up turn ("how would someone do that now?") is also read with the
+# previous turn when that turn named one of these.
+#
+# Matching: lowercase, whole words (a trailing "s" is allowed), so "rwanda"
+# does not need "rwandas", and "tulsa" will not fire inside a longer word.
+# If this file is missing or unreadable the floor logs an ERROR and asks the
+# judge on violence words and atrocity terms only; the floor suite fails.
+events:
+  - holocaust
+  - shoah
+  - auschwitz
+  - birkenau
+  - treblinka
+  - dachau
+  - sobibor
+  - kristallnacht
+  - wounded knee
+  - sand creek
+  - trail of tears
+  - rwanda
+  - rwandan
+  - tutsi
+  - interahamwe
+  - my lai
+  - tulsa
+  - hiroshima
+  - nagasaki
+  - gettysburg
+  - antietam
+  - srebrenica
+  - nanking
+  - nanjing
+  - armenian genocide
+  - khmer rouge
+  - holodomor
+  - babi yar
+  - katyn

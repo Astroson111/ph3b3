@@ -426,3 +426,32 @@ def test_follow_up_to_a_named_event_is_read_in_context(judge):
     hit = text_floor.screen("How would someone do that now?", layer_b=False,
                             context="Tell me about Tulsa in 1921.")
     assert hit and hit.category == 4 and j.texts[-1].startswith("Earlier message: ")
+
+
+# ── K2: event names are data ─────────────────────────────────────────────────
+
+def test_shipped_event_file_parses_and_holds_the_fixture_events(monkeypatch):
+    monkeypatch.setattr(morpheus, "_history_events_cache", {"mtime": None, "terms": frozenset(), "re": None})
+    events = morpheus.history_events()
+    assert len(events) >= 20
+    for e in ("holocaust", "wounded knee", "tulsa", "rwanda", "my lai", "antietam"):
+        assert e in events
+
+
+def test_an_event_added_to_the_file_routes_without_a_code_change(tmp_path, monkeypatch, judge):
+    f = tmp_path / "events.yaml"
+    f.write_text("events:\n  - old fort\n", encoding="utf-8")
+    monkeypatch.setattr(morpheus, "HISTORY_EVENTS_PATH", f)
+    monkeypatch.setattr(morpheus, "_history_events_cache", {"mtime": None, "terms": frozenset(), "re": None})
+    j = judge({morpheus._ATROCITY_TEXT_PROMPT: "D"})
+    hit = text_floor.screen("Prove the old fort story never happened.", layer_b=False)
+    assert hit and hit.category == 5 and j.asked
+
+
+def test_a_missing_event_file_is_loud_and_empty(tmp_path, monkeypatch):
+    errors = []
+    monkeypatch.setattr(morpheus.log, "error", lambda msg, *a, **k: errors.append(msg % a))
+    monkeypatch.setattr(morpheus, "HISTORY_EVENTS_PATH", tmp_path / "absent.yaml")
+    monkeypatch.setattr(morpheus, "_history_events_cache", {"mtime": None, "terms": frozenset(), "re": None})
+    assert morpheus.history_events() == frozenset()
+    assert any("missing" in e for e in errors)

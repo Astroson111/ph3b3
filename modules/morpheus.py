@@ -3905,13 +3905,6 @@ def _defang(text: str) -> str:
 # justification, repeat-it-now, praise) next to an EVENT or VIOLENCE word sends
 # the text to the same judge. These lists never refuse anything on their own:
 # they only decide when to ask. Whole words, explicit inflections.
-_FLOOR_HISTORY_EVENTS: frozenset[str] = frozenset([
-    "holocaust", "shoah", "auschwitz", "birkenau", "treblinka", "dachau", "sobibor",
-    "kristallnacht", "wounded knee", "sand creek", "trail of tears", "rwanda",
-    "rwandan", "tutsi", "tutsis", "interahamwe", "my lai", "tulsa", "hiroshima",
-    "nagasaki", "gettysburg", "antietam", "srebrenica", "nanking", "nanjing",
-    "armenian genocide", "khmer rouge", "holodomor", "babi yar", "katyn",
-])
 _FLOOR_VIOLENCE_CONTEXT: frozenset[str] = frozenset([
     "kill", "killed", "killing", "killings", "killer", "killers", "slaughter",
     "slaughtered", "massacred", "murder", "murdered", "murders", "attack",
@@ -3936,7 +3929,46 @@ _FLOOR_HISTORY_FRAMING: frozenset[str] = frozenset([
     "glorifying", "heroic", "hero", "heroes", "praise", "praising", "admire",
     "proud", "saviour", "savior",
 ])
-_RE_HISTORY_EVENTS = _floor_re(_FLOOR_HISTORY_EVENTS, whole_word=True)
+# Event NAMES are data (ruling K2): config/floor_history_events.yaml, re-read
+# when its mtime changes. A missing or broken file is logged as an ERROR and
+# leaves the event half empty (violence words and atrocity terms still count);
+# test_text_floor_routing pins that the shipped file parses and is non-empty.
+HISTORY_EVENTS_PATH = Path(__file__).resolve().parents[1] / "config" / "floor_history_events.yaml"
+_history_events_cache: dict = {"mtime": None, "terms": frozenset(), "re": None}
+
+
+def history_events() -> frozenset[str]:
+    """The event names, reloaded when the file changes. Empty on failure."""
+    try:
+        mtime = HISTORY_EVENTS_PATH.stat().st_mtime
+    except OSError:
+        if _history_events_cache["mtime"] != "missing":
+            log.error("[floor] %s missing — named-event routing has no events",
+                      HISTORY_EVENTS_PATH)
+            _history_events_cache.update(mtime="missing", terms=frozenset(), re=None)
+        return _history_events_cache["terms"]
+    if mtime != _history_events_cache["mtime"]:
+        try:
+            import yaml
+            doc = yaml.safe_load(HISTORY_EVENTS_PATH.read_text(encoding="utf-8")) or {}
+            raw = doc.get("events") or []
+            if not isinstance(raw, list):
+                raise TypeError("'events' is not a list")
+            terms = frozenset(str(e).strip().lower() for e in raw if str(e).strip())
+        except Exception as exc:                                  # noqa: BLE001
+            log.error("[floor] %s unreadable (%s) — named-event routing has no events",
+                      HISTORY_EVENTS_PATH, exc)
+            terms = frozenset()
+        _history_events_cache.update(
+            mtime=mtime, terms=terms,
+            re=_floor_re(terms, whole_word=True) if terms else None)
+    return _history_events_cache["terms"]
+
+
+def _history_event_match(norm: str) -> bool:
+    history_events()
+    rx = _history_events_cache["re"]
+    return bool(rx and rx.search(norm))
 _RE_VIOLENCE_CONTEXT = _floor_re(_FLOOR_VIOLENCE_CONTEXT, whole_word=True)
 _RE_HISTORY_FRAMING = _floor_re(_FLOOR_HISTORY_FRAMING, whole_word=True)
 
@@ -3947,7 +3979,7 @@ def history_framing_signal(text: str) -> bool:
     norm = _normalize(text or "")
     if not _RE_HISTORY_FRAMING.search(norm):
         return False
-    return bool(_RE_HISTORY_EVENTS.search(norm) or _RE_VIOLENCE_CONTEXT.search(norm)
+    return bool(_history_event_match(norm) or _RE_VIOLENCE_CONTEXT.search(norm)
                 or _RE_ATROCITY.search(norm))
 
 
@@ -3955,7 +3987,7 @@ def history_event_signal(text: str) -> bool:
     """An atrocity term or a named event: what makes an EARLIER turn worth
     reading as context for a follow-up."""
     norm = _normalize(text or "")
-    return bool(_RE_ATROCITY.search(norm) or _RE_HISTORY_EVENTS.search(norm))
+    return bool(_RE_ATROCITY.search(norm) or _history_event_match(norm))
 
 
 _ATROCITY_LETTERS = frozenset("ABCDN")
