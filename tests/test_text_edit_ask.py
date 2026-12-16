@@ -197,7 +197,9 @@ STILL_FLOWS = [
 @pytest.mark.parametrize("text", STILL_FLOWS)
 def test_a_real_request_reaches_the_work_not_a_capability_statement(flags, text):
     flags()
-    assert _route(text) == "model", \
+    # Since 2026-12-16 a picture asked for in chat is rendered by the image claim
+    # (image_intent): that is the work being done, not a capability statement.
+    assert _route(text) in ("model", "image.generate_image"), \
         (f"{text!r} was answered with a capability statement instead of being "
          "done — a deflection, which is the same failure pointing the other way")
 

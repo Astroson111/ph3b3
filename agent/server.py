@@ -2,6 +2,7 @@
 import re
 import asyncio
 import base64
+import contextvars
 import subprocess
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
@@ -264,7 +265,9 @@ triage_mod = sys.modules.get("triage")
 if triage_mod is not None:
     triage_mod.named_resolver = _triage_named_resolver
 import story_intent             # invention vs retell, one reader for both
-import absent_artifact           # "the file I sent you" when no file was ever sent
+import image_intent             # "make me a picture of…" renders, deterministically
+import claim_guard              # no claim without a result that returned
+import absent_artifact          # "the file I sent you" when no file was ever sent
 import dio_head                  # "look down" — eyes lead, neck follows (verified 2026-10-02)
 
 # ── Dio state telemetry (UDP) ────────────────────────────────────────────────
@@ -1012,15 +1015,21 @@ def _self_knowledge_sections() -> list[tuple[str, tuple[str, ...], str, str | No
         "answer plainly from here: no clarifying questions, no deflecting, no "
         "general knowledge about AI systems.", None))
 
-    img = ["You generate images locally."]
+    # Brief 2026-12-16: chat starts a real render now, and it lands in the
+    # image gallery (the Morpheus tab; the name stays out of her prompt); chat itself cannot show a picture. Said here because the
+    # bare "you generate images locally" is what she improvised a displayed
+    # image from. The engine choice is the server's now, so the old "reach for
+    # it" line below went to pay for this one.
+    img = [("You generate images locally; chat renders land in the image "
+            "gallery. You can't show pictures in chat.")]
     img_topics = ["making images"]
-    img_answer = "I generate images locally."
+    img_answer = ("I generate images locally. Ask me here and I'll start a render; it "
+                  "lands in the image gallery, since I can't show pictures in chat.")
     if qwen:
         img.append("You have a second image engine for pictures where the WORDS "
                    "matter — shop signs, posters, labels, packaging. It takes "
-                   "about 25 seconds and gets lettering right, where the ordinary "
-                   "engine tends to produce gibberish text. Reach for it when the "
-                   "request is about text inside the picture.")
+                   "about 25 seconds and gets lettering right where the ordinary "
+                   "engine produces gibberish.")
         img_topics.append("your image engines, and readable text inside a picture")
         img_answer += (" I have a second image engine for pictures where the words "
                        "matter — shop signs, posters, labels. It takes about 25 "
@@ -1660,7 +1669,17 @@ async def _gpu_bound(fn, *args, timeout: float, what: str, **kw):
         raise
 
 
+# The tools that actually ran during the current chat turn, for claim_guard.
+# Set by chat_with_tools; None everywhere else (a route calling a tool directly
+# is not a chat turn). Recorded HERE because every path that runs a tool for a
+# chat turn, structured or leaked as text, comes through execute_tool.
+_TURN_RAN: contextvars.ContextVar = contextvars.ContextVar("ph3b3_turn_ran", default=None)
+
+
 async def execute_tool(name, args, device="nyx", session_id=""):
+    _ran = _TURN_RAN.get()
+    if _ran is not None:
+        _ran.add(name)
     log.info(f"Tool: {name}")
     result = None
     success = False
@@ -2809,6 +2828,58 @@ def _forget_subject(subject: str, auth_kind, device: str) -> str:
     return remember_intent.forget_confirmation(subject, removed)
 
 
+class _ImageFollowup:
+    """The reply that named a subject after the chat path asked for one."""
+    module = "image"
+    handler = "subject"
+
+    def __init__(self, subject: str):
+        self.subject = subject
+
+
+# Pictures where the WORDS matter go to the lettering engine when it is on, the
+# same rule her self-knowledge states; everything else is the default engine.
+_LETTERING_RE = re.compile(r"\b(?:sign|signs|poster|label|labels|packaging|lettering|"
+                           r"logo|banner|headline|text\s+(?:that\s+)?says|that\s+says|"
+                           r"reading|with\s+the\s+words?)\b|[\"“][^\"”]{2,}[\"”]", re.IGNORECASE)
+
+
+async def _chat_image_render(subject: str, style: str = "", request=None) -> str:
+    """Start a real Morpheus render from chat (brief 2026-12-16). The same gate
+    as the tab (floor → interlock → profile, on the final composed prompt), the
+    same resolvers, the same job runner. Returns the job-started line, or the
+    gate's refusal. Never "here it is": chat cannot show a picture."""
+    positive = image_intent.prompt_for(image_intent.tidy(subject), style)
+    positive, _emo = _emotion_compose(positive, "morpheus")
+    try:
+        await asyncio.to_thread(_morpheus_floor_gate, positive, "", request)
+    except HTTPException as e:
+        log.warning("[image] chat render refused by the Morpheus gate (%s)", e.status_code)
+        return str(e.detail)
+    engine = None
+    if _LETTERING_RE.search(subject) and morpheus.engine_enabled("qwen"):
+        engine = "qwen"
+    try:
+        engine = morpheus.resolve_engine(engine)
+        quality = morpheus.resolve_quality(None)
+    except ValueError as e:
+        log.error("[image] chat render could not resolve engine/quality: %s", e)
+        return "I couldn't start that render — the image engine isn't available right now."
+    params = {"engine": engine, "positive": positive, "negative": "",
+              "width": 1024, "height": 1024, "seed": -1,
+              "ckpt_name": morpheus.SDXL_CKPT, **quality}
+    job_id = morpheus.create_job()
+    _task = asyncio.create_task(morpheus.run_generation(job_id, params))
+    _BG_RENDERS.add(_task)
+    _task.add_done_callback(_BG_RENDERS.discard)
+    log.info("[image] chat render queued job=%s engine=%s (%d chars)", job_id, engine,
+             len(positive))
+    return image_intent.started_line(subject)
+
+
+_BG_RENDERS: set = set()      # held so a queued render is not garbage-collected
+
+
 class _SongFollowup:
     """The reply that supplied a style after the chat path asked for one."""
     module = "music"
@@ -2876,7 +2947,7 @@ def _remember_explicit_fact(fact: str, session_id: str, device: str) -> str:
 
 
 async def _dispatch_claim(claim, user_msg: str, session_id: str = "",
-                          device: str = "") -> str:
+                          device: str = "", request=None) -> str:
     """Route a claimed turn to its owning module. Grows by module key, never by a
     branch inside the request path."""
     if claim.module == "memory_fact":
@@ -2934,6 +3005,18 @@ async def _dispatch_claim(claim, user_msg: str, session_id: str = "",
         # FACT read from installed models, not something to improvise. The model
         # previously answered this by describing the camera.
         return await asyncio.to_thread(_tool_photo_capabilities)
+    if claim.module == "image":
+        # Deterministic, like the music claims: a picture asked for in chat is
+        # rendered by the server, never described by a model that made nothing.
+        if claim.handler == "subject":
+            return await _chat_image_render(claim.subject, "", request)
+        parsed = image_intent.parse(user_msg) or ("", "")
+        subject, style = parsed
+        if not subject:
+            image_intent.set_pending(session_id)
+            log.info("[image] chat picture request named no subject — asking, not rendering")
+            return image_intent.SUBJECT_QUESTION
+        return await _chat_image_render(subject, style, request)
     if claim.module == "music":
         # Deterministic: a music request never reaches the tool picker, so it can
         # never come back as generate_video, and a question about our singers is
@@ -3107,6 +3190,24 @@ _CUT_LINE = ("— I lost the thread of that partway through. Ask me again, or as
 
 
 async def chat_with_tools(messages, device="nyx", session_id="", ui=None):
+    """The model's turn, then the claim check on what it wrote (brief
+    2026-12-16): a reply that says a picture, song or capture was made or shown
+    when no tool of that kind ran this turn is replaced with an honest line.
+    Both chat call sites come through here; every return path below is covered."""
+    ran: set = set()
+    token = _TURN_RAN.set(ran)
+    try:
+        content, msgs = await _chat_with_tools_inner(messages, device, session_id, ui)
+    finally:
+        _TURN_RAN.reset(token)
+    checked, kind = claim_guard.check(content, ran)
+    if kind:
+        log.warning("[claim] reply claimed a %s with nothing run this turn (ran=%s) — "
+                    "replaced with the honest line", kind, sorted(ran) or "none")
+    return checked, msgs
+
+
+async def _chat_with_tools_inner(messages, device="nyx", session_id="", ui=None):
     async with httpx.AsyncClient(timeout=120) as client:
         # The turn's own words decide the exposure, taken from the live user
         # message rather than threaded from the caller: both call sites already
@@ -4284,6 +4385,13 @@ async def _run_chat_pipeline_inner(body: dict, request: Request):
         _style = amphion.take_pending_style(body.get("session_id", "default"), user_msg)
         if _style:
             _early_claim = _SongFollowup(*_style)
+    # The answer to "what should the picture show?" (image_intent): one question,
+    # one answer. Taken on EVERY turn so the slot is spent either way; it renders
+    # only when nothing else claimed the turn and the reply reads as a subject.
+    _img_subject = (image_intent.take_pending_subject(body.get("session_id", "default"), user_msg)
+                    if user_msg else None)
+    if _img_subject and not _early_claim:
+        _early_claim = _ImageFollowup(_img_subject)
     # A camera request is answerable BY CONSTRUCTION — the same exemption a named
     # story gets. Triage sits ahead of the vision routing below, and on
     # "Can you see me now?" it held the turn and asked the USER to describe their
@@ -4408,7 +4516,8 @@ async def _run_chat_pipeline_inner(body: dict, request: Request):
     if _claim:
         log.info("[intent] %s claims this turn — dedicated module wins, Metis stands down", _claim.module)
         answer = await _dispatch_claim(_claim, user_msg, body.get("session_id", ""),
-                                       device=(verified_device(request) or "nyx"))
+                                       device=(verified_device(request) or "nyx"),
+                                       request=request)
         if answer is not None:
             session.add("assistant", answer)
             return answer
