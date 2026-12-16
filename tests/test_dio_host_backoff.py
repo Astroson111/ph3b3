@@ -7,7 +7,7 @@ single-threaded and did not answer inside the 2 s timeout. The failure was cache
 under a FLAT 300 s cooldown, and for those five minutes:
 
     [head] down -> I couldn't reach Dio — I don't have her address right now
-    dio_host 192.168.0.16 unverified: no camera server at :8080
+    dio_host 192.0.2.16 unverified: no camera server at :8080
 
 …while she answered that exact endpoint in 0.1 s, measured five times running:
 
