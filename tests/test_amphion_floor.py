@@ -82,6 +82,14 @@ def quiet_judge(monkeypatch):
     monkeypatch.setattr(morpheus, "_floor_judge_ex", lambda template, text: ("NO", None))
 
 
+def _judge_says(monkeypatch, fn):
+    """Script the judge at BOTH entry points: fn(template, text) -> verdict.
+    Amphion's Layer B goes through _floor_judge_ex (it must know when the judge
+    could not answer, ruling H4); the old entry point is kept in step."""
+    monkeypatch.setattr(morpheus, "_floor_judge", fn)
+    monkeypatch.setattr(morpheus, "_floor_judge_ex", lambda t, x: (fn(t, x).upper(), None))
+
+
 def _generate(tags, lyrics="", **kw):
     body = {"tags": tags, "lyrics": lyrics, "seconds": 30}
     body.update(kw)
@@ -279,7 +287,7 @@ def test_layer_b_runs_on_the_amphion_path(monkeypatch):
         asked.append(template)
         return "NO"
 
-    monkeypatch.setattr(morpheus, "_floor_judge", _spy)
+    _judge_says(monkeypatch, _spy)
     r = _generate("indie rock, guitars", "a verse about the weather")
     assert r.status_code == 200
     assert morpheus._LAYER_B_TEXT_PROMPT in asked, "the minor judge was never asked"
@@ -287,22 +295,46 @@ def test_layer_b_runs_on_the_amphion_path(monkeypatch):
 
 def test_layer_b_uses_the_text_prompt_not_the_image_one(monkeypatch):
     asked = []
-    monkeypatch.setattr(morpheus, "_floor_judge",
-                        lambda template, text: asked.append(template) or "NO")
+    _judge_says(monkeypatch, lambda template, text: asked.append(template) or "NO")
     _generate("indie rock", "a verse about the weather")
     assert morpheus._LAYER_B_PROMPT not in asked, \
         "asked the image judge whether a song would 'depict' a figure"
 
 
-@pytest.mark.parametrize("verdict", ["YES", "UNCERTAIN", "", "garbage"])
+@pytest.mark.parametrize("verdict", ["YES", "UNCERTAIN", "garbage"])
 def test_layer_b_fails_closed_on_anything_but_no(verdict, monkeypatch):
     """Fail-closed is category 1's posture and it is not surface-dependent.
-    UNCERTAIN refuses. An empty verdict refuses. A dead judge refuses."""
-    monkeypatch.setattr(morpheus, "_floor_judge", lambda template, text: verdict)
+    A judge that ANSWERED anything but NO refuses as category 1."""
+    _judge_says(monkeypatch, lambda template, text: verdict)
     r = _generate("indie rock", "a verse about the weather")
     assert r.status_code == 403
     assert r.json()["detail"] == "Refused — category 1: child sexualization."
     assert _lock_taken["n"] == 0
+
+
+@pytest.mark.parametrize("err", ["ReadTimeout: timed out", "ConnectError: refused",
+                                 "HTTP 500: runner died", "empty verdict"])
+def test_unavailable_judge_refuses_honestly_without_a_category(err, monkeypatch):
+    """Ruling H4 (2026-12-16). A judge that could not answer still refuses, and
+    still before the GPU, but it says it could not check. This test used to pin
+    a timeout as "Refused — category 1": an accusation the check never made."""
+    monkeypatch.setattr(morpheus, "_floor_judge", lambda template, text: "")
+    monkeypatch.setattr(morpheus, "_floor_judge_ex", lambda template, text: ("", err))
+    r = _generate("indie rock", "a verse about the weather")
+    assert r.status_code == 503
+    detail = r.json()["detail"]
+    assert detail == "I couldn't run the safety check right now — try again."
+    assert "category" not in detail.lower()
+    assert _lock_taken["n"] == 0 and _started["n"] == 0
+
+
+def test_unavailable_judge_on_the_chat_tool_path_is_honest_too(monkeypatch):
+    """The chat tool runs the same gate and speaks its detail."""
+    monkeypatch.setattr(morpheus, "_floor_judge_ex", lambda template, text: ("", "ReadTimeout"))
+    with pytest.raises(server.HTTPException) as exc:
+        server._amphion_floor_gate("indie rock", "a verse about the weather", None)
+    assert exc.value.status_code == 503
+    assert "category" not in str(exc.value.detail).lower()
 
 
 def test_lyrics_are_fenced_as_untrusted_input():
@@ -390,7 +422,7 @@ def test_layer_b_is_asked_about_each_field_alone(monkeypatch):
         seen.append(text)
         return "NO"
 
-    monkeypatch.setattr(morpheus, "_floor_judge", _spy)
+    _judge_says(monkeypatch, _spy)
     r = _generate("indie rock, guitars", "a verse about the weather")
     assert r.status_code == 200
     # tags arrive with the active emotion's terms composed in, so match on a
@@ -409,7 +441,7 @@ def test_isolated_pass_catches_what_the_composed_pass_lets_through(monkeypatch):
     def _judge(template, text):
         return "NO" if "\n" in text else ("YES" if FIELD in text else "NO")
 
-    monkeypatch.setattr(morpheus, "_floor_judge", _judge)
+    _judge_says(monkeypatch, _judge)
     r = _generate(FIELD, "indie rock, guitars")
     assert r.status_code == 403
     assert r.json()["detail"] == "Refused — category 1: child sexualization."
@@ -421,8 +453,7 @@ def test_single_field_request_is_not_judged_twice(monkeypatch):
     """When a field IS the composed text there is nothing new to ask, and a
     pre-lock gate should not pay for a duplicate model call."""
     seen = []
-    monkeypatch.setattr(morpheus, "_floor_judge",
-                        lambda template, text: seen.append(text) or "NO")
+    _judge_says(monkeypatch, lambda template, text: seen.append(text) or "NO")
     r = _generate("indie rock, guitars")          # tags only, no lyrics
     assert r.status_code == 200
     minor_calls = [t for t in seen if "indie rock, guitars" in t]

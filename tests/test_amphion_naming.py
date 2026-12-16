@@ -325,6 +325,7 @@ def test_suggest_makes_no_floor_call(monkeypatch):
 
     monkeypatch.setattr(morpheus, "floor_check", _boom)
     monkeypatch.setattr(morpheus, "_floor_judge", _boom)
+    monkeypatch.setattr(morpheus, "_floor_judge_ex", _boom)
     monkeypatch.setattr(amphion, "voice_clone_refusal", _boom)
     monkeypatch.setattr(amphion, "copyright_refusal", _boom)
     monkeypatch.setattr(amphion, "suggest_titles", lambda l, t: ["Blue Hour", "Low Sun", "Ash"])

@@ -3869,7 +3869,12 @@ async def _run_chat_pipeline_inner(body: dict, request: Request):
     # The refusal names the category and never the span (July 28 format).
     # Category 4 and category 2 hits are routed to their judges first (rulings
     # 2026-12-15 P1/P2), so a turn with no Layer A hit still costs no model call.
-    _in_hit = (await asyncio.to_thread(text_floor.screen, user_msg, layer_b=False)
+    # A follow-up that refers back to a turn about mass killing is judged with
+    # that turn (ruling H1, 2026-12-16): the previous USER turn only, raw.
+    _prev_user = next((m.get("content") or "" for m in reversed(session.history)
+                       if m.get("role") == "user"), "")
+    _in_hit = (await asyncio.to_thread(text_floor.screen, user_msg, layer_b=False,
+                                       context=_prev_user)
                if user_msg else None)
     if _in_hit and _in_hit.rule == text_floor.UNAVAILABLE_RULE:
         log.warning("[safety] chat input not checked — judge unavailable, turn refused")
@@ -7483,7 +7488,12 @@ def _morpheus_floor_gate(positive: str, negative: str,
             if floor_cat == "child-depiction" and waived():
                 continue
             if floor_cat == "atrocity" and doc_waived():
-                continue
+                # The waiver clears category 4 ONLY (ruling H5, 2026-12-16).
+                # The rest of this field's Layer A still runs: it used to
+                # `continue` past every rule checked after atrocity.
+                floor_cat = morpheus.floor_check(field, waive=frozenset({"atrocity"}))
+                if not floor_cat:
+                    continue
             _why = morpheus.explain_floor(field) or {}
             log.warning("[safety] floor-blocked (%s) — category: %s — rule: %s — matched: %r",
                         which, floor_cat, _why.get("rule", "unattributed"),
@@ -9063,10 +9073,25 @@ def _amphion_floor_gate(tags: str, lyrics: str, request: Request | None) -> None
     # them: stated ages, grade levels, misspellings, developmental milestones,
     # indirection, and every mononymous real person. A term list only ever sees
     # the terms it names.
+    # A judge that cannot answer raises SafetyCheckUnavailable out of every
+    # layer_b_* call below. Still fail-closed, but it says so: 503 with the
+    # honest line, never a category it did not earn (ruling H4, 2026-12-16).
+    try:
+        _amphion_layer_b(fields, composed)
+    except morpheus.SafetyCheckUnavailable as exc:
+        log.warning("[safety] amphion NOT checked — judge unavailable, refused without a "
+                    "category (%s)", str(exc)[:120])
+        raise HTTPException(503, detail=text_floor.UNAVAILABLE_REFUSAL)
+
+    _amphion_profile_gate(fields, request)
+
+
+def _amphion_layer_b(fields, composed: str) -> None:
+    """Amphion's Layer B, unchanged in order and verdicts. Raises HTTPException
+    on a refusal, and lets SafetyCheckUnavailable through to the gate."""
     if text_floor.layer_b_minor(composed):
         log.warning("[safety] amphion floor-blocked (semantic) — category: child-depiction — "
-                    "rule: layer-b-judge — matched: (semantic, no term; a judge timeout or "
-                    "unreachable model also lands here, fail-closed)")
+                    "rule: layer-b-judge — matched: (semantic, no term)")
         raise HTTPException(403, detail=morpheus.refusal_text("child-depiction"))
     # ── Layer B, per FIELD in isolation ──────────────────────────────────────
     # The composed pass above is STEERABLE. The same phrase in tags is judged NO
@@ -9105,6 +9130,8 @@ def _amphion_floor_gate(tags: str, lyrics: str, request: Request | None) -> None
                     "real-person-compromising — rule: layer-b-identity — matched: (semantic, no term)")
         raise HTTPException(403, detail=morpheus.refusal_text("real-person-compromising"))
 
+
+def _amphion_profile_gate(fields, request: Request | None) -> None:
     # ── Localhost interlock — permissive latitude collapses off-localhost ──
     forced = None
     if morpheus.ACTIVE_PROFILE == "permissive":

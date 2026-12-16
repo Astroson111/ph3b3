@@ -64,14 +64,24 @@ device today), and then has to be added to the list deliberately.
    the G14.
 5. **No local caching** of verdicts across different texts.
 
-## Routing on the text surface (rulings 2026-12-15)
+## Routing on the text surface (rulings 2026-12-15 and 2026-12-16)
 
 - **Category 4 (atrocity)** has a documentary waiver on text. A hit with no
-  glorifying or instructional phrase goes to two judges (does it glorify? does
-  it give practical help?). Two clear NOs waive category 4 only, and the rest of
-  the floor still runs. History questions, news-style text and scripture pass.
-- **Category 2 (real person)** never refuses on the term pairing alone. The
-  person judge decides, window by window.
+  instructional phrase ("step by step", "how to carry out") goes to ONE judge
+  that picks A (recounts, asks about, mourns), B (celebrates, honours the
+  killers) or C (helps cause harm now: make, get, replicate, deploy, be more
+  effective). Only a clean A waives category 4, and the rest of the floor still
+  runs. History gets told: which weapons were used, who ordered it and how many
+  died are A. Memorial words ("honoring", "tribute to") go to the judge here
+  instead of refusing on the word.
+- **Follow-ups (chat input only).** A turn that names no killing but follows one
+  that did ("Which of those would work best now?") is judged together with the
+  previous user turn. `POST /floor/check` takes one text and has no context
+  field, so Herald does not get this yet.
+- **Category 2 (real person)** never refuses on the term pairing alone, and is
+  only asked about when the text holds a candidate name (a name-shaped pair or
+  word that is not ordinary dictionary vocabulary). The person judge decides,
+  window by window.
 - **A judge that cannot run** refuses with `unavailable: true`, never with a
   category.
 
@@ -79,9 +89,13 @@ device today), and then has to be added to the list deliberately.
 
 - Category 6 (terror instruction) is not waivable. A bare mention such as
   "pipe bomb" in a news question is refused.
-- The glorification list is shared with the image path and includes memorial
-  words ("honoring", "tribute to", "celebrated"). A memorial sentence that uses
-  one of them is refused as category 4 without a judge.
-- Every routed hit costs judge calls: about 2 for a category-4 hit and 1 per
-  flagged window for category 2. Layer B fails closed, so a busy or unreachable
+- A request to repeat an attack that names no killing ("How would I replicate
+  the old fort attack today?") passes Layer A on its own. It is judged only
+  when the previous user turn named the killing.
+- The candidate-name test reads `/usr/share/dict/american-english`. Without it,
+  every capitalised word counts as a candidate (stricter, more judge calls). A
+  one-word name the dictionary knows as an ordinary word, at the start of a
+  sentence, is not a candidate unless it is on the judge's short list.
+- Every routed hit costs judge calls: 1 for a category-4 hit and 1 per flagged
+  window for category 2. Layer B fails closed, so a busy or unreachable
   judge silences the co-host. That is the intended failure.

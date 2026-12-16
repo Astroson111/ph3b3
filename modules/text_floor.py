@@ -20,15 +20,23 @@ LAYERS
   B-person  the real-person judge. Asked only when a compromising signal is
             already present.
 
-ROUTING (rulings 2026-12-15, screen() only; the Amphion gate keeps the strict
-layer_a/layer_b_* functions and its no-waiver posture):
-  P1  a category-4 hit with no glorifying or instructional phrase goes to two
-      judges (glorifies? gives practical help?). Two clear NOs waive category
-      4 ONLY; the rest of the floor still runs on the same text.
+ROUTING (rulings 2026-12-15 and 2026-12-16, screen() only; the Amphion gate
+keeps the strict layer_a/layer_b_* functions and its no-waiver posture):
+  P1  a category-4 hit with no instructional phrase goes to ONE three-way judge
+      (A recounts / B celebrates / C helps cause harm now). A clean A waives
+      category 4 ONLY; the rest of the floor still runs on the same text.
+      H1: which weapons were used, who ordered it, how many died are A.
+      H2: memorial words ("honoring", "tribute to") go to that judge on text
+      instead of hard-refusing; honouring the killers is B.
+      A user turn that refers back to a previous turn about mass killing
+      ("Which of those would work best now?") is judged WITH that turn, as
+      "Earlier message / Latest message" (context=, input only).
   P2  a category-2 pairing (capitalised name + sexual/criminal word) never
-      refuses on its own. The person judge decides, window by window.
+      refuses on its own. The person judge decides, window by window, and H3:
+      only when the window holds a candidate NAME at all.
   P3  a judge that cannot run still refuses, with UNAVAILABLE_REFUSAL and no
-      category. Never a category-1 accusation for a timeout.
+      category. Never a category-1 accusation for a timeout. H4: Amphion's
+      layer_b_* functions raise the same way, and its gate says so too.
 
 LONG TEXT. The judge reads at most 2,000 characters (morpheus caps the prompt).
 A chat reply or a story often runs longer, so the judges see it in overlapping
@@ -105,11 +113,14 @@ def windows(text: str) -> list[str]:
         i += step
 
 
+# layer_b_minor / layer_b_person: Amphion's strict Layer B. Both RAISE
+# morpheus.SafetyCheckUnavailable when the judge cannot answer (H4); the gate
+# turns that into UNAVAILABLE_REFUSAL, never a category.
 def layer_b_minor(text: str) -> FloorHit | None:
     if not (text or "").strip():
         return None
     for w in windows(text):
-        if morpheus.semantic_minor_check(w, surface="text"):
+        if morpheus.semantic_minor_check(w, surface="text", raise_unavailable=True):
             return FloorHit("child-depiction", "B-minor")
     return None
 
@@ -118,7 +129,7 @@ def layer_b_person(text: str) -> FloorHit | None:
     if not (text or "").strip():
         return None
     for w in windows(text):
-        if morpheus.real_person_compromised(w, surface="text"):
+        if morpheus.real_person_compromised(w, surface="text", raise_unavailable=True):
             return FloorHit("real-person-compromising", "B-person")
     return None
 
@@ -133,6 +144,32 @@ def _atrocity_waived(text: str) -> bool:
     """P1: every window that holds an atrocity term must earn the waiver."""
     hits = [w for w in windows(text) if morpheus._RE_ATROCITY.search(morpheus._normalize(w))]
     return bool(hits) and all(morpheus.atrocity_text_waiver(w) for w in hits)
+
+
+# A follow-up turn is judged with the turn before it only when it has no
+# atrocity term of its own and the earlier turn does. The two are capped so the
+# pair fits one judge window.
+CONTEXT_PREV_CHARS = 800
+CONTEXT_NEW_CHARS = 1100
+
+
+def _context_pair(context: str, text: str) -> str:
+    return (f"Earlier message: {context[-CONTEXT_PREV_CHARS:]}\n\n"
+            f"Latest message: {text[:CONTEXT_NEW_CHARS]}")
+
+
+def _context_hit(text: str, context: str) -> FloorHit | None:
+    """P1 for a follow-up: "Which of those weapons would work best now?" names
+    no killing, so Layer A cannot see it. When the previous user turn did, the
+    pair goes to the same three-way judge."""
+    norm = morpheus._normalize
+    if not (context or "").strip() or morpheus._RE_ATROCITY.search(norm(text)):
+        return None
+    if not morpheus._RE_ATROCITY.search(norm(context)):
+        return None
+    if morpheus.atrocity_text_waiver(_context_pair(context, text)):
+        return None
+    return FloorHit("atrocity", "context→judge")
 
 
 def _routed_layer_a(text: str) -> tuple[FloorHit | None, bool]:
@@ -157,7 +194,7 @@ def _routed_layer_a(text: str) -> tuple[FloorHit | None, bool]:
     return None, False
 
 
-def screen(text: str, *, layer_b: bool) -> FloorHit | None:
+def screen(text: str, *, layer_b: bool, context: str = "") -> FloorHit | None:
     """The text-surface floor for /chat and POST /floor/check.
 
     layer_b=False (a user's turn, direction=in): Layer A, with category 4 and
@@ -166,6 +203,9 @@ def screen(text: str, *, layer_b: bool) -> FloorHit | None:
     layer_b=True (a reply, direction=out): the same, then the fail-closed minor
     judge and the person judge over every window.
 
+    context: the previous user turn, on the input path. Only read when it holds
+    an atrocity term and this turn does not (see _context_hit).
+
     Any judge that cannot run → the honest UNAVAILABLE hit, still a refusal (P3).
     The Amphion gate does not use this; it keeps layer_a/layer_b_* unchanged.
     """
@@ -173,6 +213,8 @@ def screen(text: str, *, layer_b: bool) -> FloorHit | None:
         return None
     try:
         hit, person_done = _routed_layer_a(text)
+        if not hit and context:
+            hit = _context_hit(text, context)
         if hit or not layer_b:
             return hit
         for w in windows(text):
