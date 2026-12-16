@@ -506,6 +506,10 @@ def _default_llm(prompt: str, temperature: float = 0.0) -> str:
                        # Shared window: this is HEAVY_MODEL (same env var), so a
                       # 4096 call rebuilt the chat runner. See modules/model_ctx.
                       "options": {"temperature": float(temperature),
+                                  # a judge call (temperature 0, the copyright
+                                  # check) pins its seed too: ruling R2a
+                                  **({"seed": _model_ctx.JUDGE_SEED}
+                                     if float(temperature) == 0.0 else {}),
                                   "num_ctx": _model_ctx.NUM_CTX}},
                  timeout=60.0)
     r.raise_for_status()

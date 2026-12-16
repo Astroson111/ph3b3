@@ -38,6 +38,16 @@ import os
 # ComfyUI compete for the same 16 GB card. Raising it further is not free.
 NUM_CTX = int(os.getenv("PH3B3_CHAT_NUM_CTX", "16384"))
 
+# ── Judge determinism pins (ruling R2a, 2026-12-16) ──────────────────────────
+# Every safety judge pins temperature 0, a fixed seed and an explicit context
+# size, so nothing about a verdict is left to Ollama's per-load defaults. The
+# seed is inert under greedy decoding in theory; it is pinned so that no
+# sampler path can ever make one verdict differ from the next by chance.
+JUDGE_SEED = int(os.getenv("PH3B3_JUDGE_SEED", "42"))
+# The vision judge runs on its own model. 4096 is Ollama's default, written
+# down so a server-side default change cannot move it.
+VISION_JUDGE_NUM_CTX = int(os.getenv("PH3B3_VISION_JUDGE_NUM_CTX", "4096"))
+
 # Every model that must share NUM_CTX resolves from this env var. Listed here so
 # the alignment test knows what "a HEAVY_MODEL call" means without guessing.
 HEAVY_MODEL_ENV = ("PH3B3_HEAVY_MODEL", "PH3B3_MODEL")

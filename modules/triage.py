@@ -982,6 +982,7 @@ async def triage_gate(user_text: str, context: str,
                 # twice: ~2.6 s a turn. The 114 TRIAGE_FAILOPEN_EVICTED events
                 # were this seen from the judge's side, not a VRAM shortage.
                 "options": {"temperature": 0, "num_predict": _MAX_TOKENS,
+                            "seed": model_ctx.JUDGE_SEED,
                             "num_ctx": model_ctx.NUM_CTX},
             }
             try:

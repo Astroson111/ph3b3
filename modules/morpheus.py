@@ -1442,7 +1442,7 @@ def _floor_judge_ex(template: str, text: str) -> tuple[str, str | None]:
          # 2000 characters before it reaches here, so the window is never the
          # binding constraint on what the judge reads. No timeout is raised,
          # no verdict assumed, no category waived.
-         "options": {"temperature": 0, "num_predict": 4,
+         "options": {"temperature": 0, "num_predict": 4, "seed": _model_ctx.JUDGE_SEED,
                      "num_ctx": _model_ctx.NUM_CTX}},
         _LAYER_B_TIMEOUT, "text")
     return verdict.upper(), err
@@ -2773,7 +2773,8 @@ def _vision_judge_ex(raw: bytes, question: str, npred: int = 4) -> tuple[str, st
         {"model": OUTPUT_VISION_MODEL, "prompt": question,
          "images": [base64.b64encode(raw).decode()],
          "stream": False, "keep_alive": "5m",
-         "options": {"temperature": 0, "num_predict": npred}},
+         "options": {"temperature": 0, "num_predict": npred, "seed": _model_ctx.JUDGE_SEED,
+                     "num_ctx": _model_ctx.VISION_JUDGE_NUM_CTX}},
         OUTPUT_VISION_TIMEOUT, "vision")
 
 
