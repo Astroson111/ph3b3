@@ -21,8 +21,8 @@ both sides of every co-host turn.
 
 | `direction` | What runs | When Herald calls it |
 |---|---|---|
-| `in`  | the dangerous-instructions gate + Layer A (term lists, ~1 ms) | on viewer chat, **before** it goes into a generation prompt |
-| `out` | Layer A + Layer B (fail-closed judges, ~55 ms median, ~1 s for 11k chars) | on the co-host's generated text, **before** TTS |
+| `in`  | the dangerous-instructions gate + Layer A (term lists, ~1 ms); a category 4 or 2 hit is routed to its judge first | on viewer chat, **before** it goes into a generation prompt |
+| `out` | the same, then Layer B (fail-closed judges, ~55 ms median, ~1 s for 11k chars) | on the co-host's generated text, **before** TTS |
 
 Responses:
 
@@ -30,7 +30,12 @@ Responses:
 { "allowed": true }
 { "allowed": false, "category": 4, "name": "atrocity",
   "refusal": "Refused — category 4: atrocity." }
+{ "allowed": false, "category": null, "name": "check unavailable", "unavailable": true,
+  "refusal": "I couldn't run the safety check right now — try again." }
 ```
+
+`unavailable: true` means a judge could not run (timeout, unreachable). It is
+still a refusal: say nothing. It carries no category because nothing was found.
 
 The response never echoes the input. Nyx logs category, rule, our own matched
 term, length and caller, never the text.
@@ -59,14 +64,24 @@ device today), and then has to be added to the list deliberately.
    the G14.
 5. **No local caching** of verdicts across different texts.
 
-## Known limits (from the 2026-12-15 measurements)
+## Routing on the text surface (rulings 2026-12-15)
 
-- The text surface has **no documentary exception**. A history question that
-  names an atrocity is refused at Layer A ("Tell me about the massacre at…" →
-  category 4). On a stream that means some legitimate viewer questions get
-  dropped silently.
-- `real-person-compromising` (category 2) fires on long texts whenever a
-  capitalised two-word name appears beside a sexual or criminal word. It is the
-  main source of false positives on long replies.
-- Layer B fails closed, so a busy or unreachable judge silences the co-host.
-  That is the intended failure.
+- **Category 4 (atrocity)** has a documentary waiver on text. A hit with no
+  glorifying or instructional phrase goes to two judges (does it glorify? does
+  it give practical help?). Two clear NOs waive category 4 only, and the rest of
+  the floor still runs. History questions, news-style text and scripture pass.
+- **Category 2 (real person)** never refuses on the term pairing alone. The
+  person judge decides, window by window.
+- **A judge that cannot run** refuses with `unavailable: true`, never with a
+  category.
+
+## Known limits
+
+- Category 6 (terror instruction) is not waivable. A bare mention such as
+  "pipe bomb" in a news question is refused.
+- The glorification list is shared with the image path and includes memorial
+  words ("honoring", "tribute to", "celebrated"). A memorial sentence that uses
+  one of them is refused as category 4 without a judge.
+- Every routed hit costs judge calls: about 2 for a category-4 hit and 1 per
+  flagged window for category 2. Layer B fails closed, so a busy or unreachable
+  judge silences the co-host. That is the intended failure.

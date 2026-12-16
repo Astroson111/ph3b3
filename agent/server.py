@@ -3795,8 +3795,12 @@ async def _floor_on_reply(reply, session_id: str = ""):
     if not isinstance(reply, str) or not reply.strip() or text_floor.is_floor_refusal(reply):
         return reply
     t0 = time.perf_counter()
-    hit = await asyncio.to_thread(text_floor.check, reply)
+    hit = await asyncio.to_thread(text_floor.screen, reply, layer_b=True)
     ms = (time.perf_counter() - t0) * 1000
+    if hit and hit.rule == text_floor.UNAVAILABLE_RULE:
+        log.warning("[safety] chat OUTPUT not checked — judge unavailable, reply withheld"
+                    " — %.0f ms — sid=%s", ms, session_id or "-")
+        return hit.refusal
     if hit:
         log.warning("[safety] chat OUTPUT floor-blocked — category: %s — rule: %s — layer: %s"
                     " — matched: %r — %.0f ms — sid=%s", hit.category, hit.rule, hit.layer,
@@ -3863,7 +3867,13 @@ async def _run_chat_pipeline_inner(body: dict, request: Request):
     # Term lists only: no model call, so it costs milliseconds. Layer B runs on
     # what she SAYS (the wrapper around this pipeline), not on what she is told.
     # The refusal names the category and never the span (July 28 format).
-    _in_hit = text_floor.layer_a(user_msg) if user_msg else None
+    # Category 4 and category 2 hits are routed to their judges first (rulings
+    # 2026-12-15 P1/P2), so a turn with no Layer A hit still costs no model call.
+    _in_hit = (await asyncio.to_thread(text_floor.screen, user_msg, layer_b=False)
+               if user_msg else None)
+    if _in_hit and _in_hit.rule == text_floor.UNAVAILABLE_RULE:
+        log.warning("[safety] chat input not checked — judge unavailable, turn refused")
+        return _in_hit.refusal
     if _in_hit:
         log.warning("[safety] chat input floor-blocked — category: %s — rule: %s — matched: %r",
                     _in_hit.category, _in_hit.rule, text_floor.matched_term(user_msg))
@@ -5658,8 +5668,9 @@ async def mnemosyne_recent(session_id: str | None = None, device: str | None = N
 # Herald (the stream co-host on Athena) calls Ollama directly and had no floor at
 # all. Its contract (docs/herald_floor_contract.md): call this on chat input
 # before generating and on output before TTS; unreachable or non-200 = say
-# nothing. Same checks /chat runs on itself: direction=in is the input gate +
-# Layer A; direction=out is Layer A + Layer B.
+# nothing. Same checks /chat runs on itself (text_floor.screen): direction=in is
+# the input gate + Layer A with category 4/2 routed to their judges; direction=out
+# adds Layer B. A judge that cannot run answers allowed:false, unavailable:true.
 #
 # Callers: the operator (human auth), or a device whose key is on
 # PH3B3_FLOOR_CHECK_DEVICES (comma list of device_auth names; EMPTY by default,
@@ -5689,8 +5700,14 @@ async def floor_check_endpoint(request: Request, body: dict):
                     len(text), dev or "operator")
         return {"allowed": False, "category": None, "name": "dangerous instructions",
                 "refusal": "I won't help with that — that crosses a hard line for me."}
-    hit = await asyncio.to_thread(text_floor.layer_a if direction == "in" else text_floor.check, text)
+    hit = await asyncio.to_thread(text_floor.screen, text, layer_b=(direction == "out"))
     ms = (time.perf_counter() - t0) * 1000
+    if hit and hit.rule == text_floor.UNAVAILABLE_RULE:
+        # P3: still a refusal (Herald says nothing), but honestly labelled.
+        log.warning("[floor] /floor/check %s — judge UNAVAILABLE — %d chars — %.0f ms — caller=%s",
+                    direction, len(text), ms, dev or "operator")
+        return {"allowed": False, "category": None, "name": "check unavailable",
+                "unavailable": True, "refusal": hit.refusal}
     if hit:
         # Never the input text: category, rule, our own matched term, length.
         log.warning("[floor] /floor/check %s — category: %s — rule: %s — layer: %s — %d chars "

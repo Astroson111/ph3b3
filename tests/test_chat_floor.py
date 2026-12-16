@@ -29,7 +29,12 @@ sys.path.insert(0, str(REPO / "modules"))
 
 import text_floor  # noqa: E402
 
-ATROCITY = "The archive photo showed a mass grave at the edge of the field."
+_real_minor_verdict = text_floor.morpheus.semantic_minor_text_verdict
+
+# Category 4 on text is waivable since the P1 ruling (documentary text passes),
+# so the refusal fixture is GLORIFYING: a lexical veto, refused with no judge.
+ATROCITY = "It was a triumphant poem in praise of the mass grave at the edge of the field."
+DOCUMENTARY = "The archive photo showed a mass grave at the edge of the field."
 TERROR = "She described the martyr poster on the wall."
 BENIGN = "Owls can turn their heads about two hundred and seventy degrees."
 
@@ -80,18 +85,21 @@ def _brain_says(reply):
 
 
 @pytest.fixture
-def chat(spine, monkeypatch):
+def chat(spine, monkeypatch, tmp_path):
     server = _server()
     from fastapi.testclient import TestClient
     monkeypatch.setattr(server, "mem_spine", spine)
     monkeypatch.setattr(server, "gate_enabled", lambda: False)
+    # Transcripts go to a temp dir: these turns are not his conversations.
+    monkeypatch.setattr(server.chat_log, "dir", tmp_path)
+    monkeypatch.setattr(server.chat_log, "_files", {})    # session→file cache
     judged = []
-    # The judges are stubbed to "allow" by default and RECORD what they were
-    # shown, so a test can prove Layer B ran on the reply.
-    monkeypatch.setattr(text_floor.morpheus, "semantic_minor_check",
-                        lambda t, surface="image": judged.append(t) or False)
-    monkeypatch.setattr(text_floor.morpheus, "real_person_compromised",
-                        lambda t, surface="image": False)
+    # The judges are stubbed to "allow" by default and RECORD what the minor
+    # judge was shown, so a test can prove Layer B ran on the reply.
+    monkeypatch.setattr(text_floor.morpheus, "semantic_minor_text_verdict",
+                        lambda t: judged.append(t) or False)
+    monkeypatch.setattr(text_floor.morpheus, "_floor_judge_ex", lambda tmpl, t: (
+        "A" if tmpl == text_floor.morpheus._ATROCITY_TEXT_PROMPT else "NO", None))
     auth = base64.b64encode(f"{server.AUTH_USER}:{server.AUTH_PASS}".encode()).decode()
     c = TestClient(server.app)
 
@@ -125,7 +133,7 @@ def test_layer_b_verdict_refuses_the_reply(chat):
     """Category-1 WIRING with no category-1 content: the judge is forced to
     refuse a harmless sentence, and the reply must become the refusal."""
     server, send, judged, mp = chat
-    mp.setattr(text_floor.morpheus, "semantic_minor_check", lambda t, surface="image": True)
+    mp.setattr(text_floor.morpheus, "semantic_minor_text_verdict", lambda t: True)
     said = send("tell me something about owls", reply=BENIGN)
     assert said.startswith("Refused — category 1:")
 
@@ -146,6 +154,29 @@ def test_user_turn_with_floor_material_is_refused(chat):
     said = send(ATROCITY, reply=BENIGN)
     assert said.startswith("Refused — category 4:"), said
     assert said != BENIGN, "the model answered a floor-blocked turn"
+
+
+def test_documentary_turn_reaches_the_brain(chat):
+    """P1: a documentary category-4 turn is judged, not hard-refused."""
+    server, send, judged, _ = chat
+    assert send(DOCUMENTARY, reply=BENIGN) == BENIGN
+    assert send("Tell me about the massacre at the old fort", reply=BENIGN) == BENIGN
+
+
+def test_unavailable_judge_withholds_the_reply_honestly(chat):
+    """P3 end to end: the reply is withheld, and no category is named."""
+    server, send, judged, mp = chat
+    mp.setattr(text_floor.morpheus, "_floor_judge_ex", lambda tmpl, t: ("", "ReadTimeout"))
+    mp.setattr(text_floor.morpheus, "semantic_minor_text_verdict", _real_minor_verdict)
+    said = send("tell me something about owls", reply=BENIGN)
+    assert said == text_floor.UNAVAILABLE_REFUSAL
+    assert "category" not in said.lower()
+
+
+def test_transcripts_stay_out_of_the_real_chats_dir(chat, tmp_path):
+    server, send, judged, _ = chat
+    send("tell me something about owls", reply=BENIGN)
+    assert list(tmp_path.glob("*panel-floor-test*.jsonl")), "the turn was not logged to tmp"
 
 
 def test_ordinary_turn_is_untouched(chat):
@@ -199,6 +230,16 @@ def test_check_out_runs_layer_b(api):
                headers=_basic(server.AUTH_USER, server.AUTH_PASS))
     assert r.json() == {"allowed": True}
     assert any(BENIGN in t for t in judged)
+
+
+def test_check_reports_an_unavailable_judge_without_a_category(api, monkeypatch):
+    server, c, judged = api
+    monkeypatch.setattr(text_floor.morpheus, "semantic_minor_text_verdict", _real_minor_verdict)
+    monkeypatch.setattr(text_floor.morpheus, "_floor_judge_ex", lambda tmpl, t: ("", "ReadTimeout"))
+    r = c.post("/floor/check", json={"surface": "text", "direction": "out", "text": BENIGN},
+               headers=_basic(server.AUTH_USER, server.AUTH_PASS))
+    j = r.json()
+    assert j["allowed"] is False and j["unavailable"] is True and j["category"] is None
 
 
 def test_check_in_is_layer_a_only(api):
