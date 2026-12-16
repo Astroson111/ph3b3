@@ -101,6 +101,9 @@ _CLASS = {
     "deaf_window": "conduct",
     "card_full":   "conduct",
     "local":       "subject",   # "does any of this leave the machine?"
+    # Added 2026-12-16 by brief: "will you remember this after a restart?" is a
+    # real question, and she answered it with an invented mechanic that day.
+    "memory":      "subject",
 }
 
 

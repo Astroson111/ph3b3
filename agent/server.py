@@ -1002,14 +1002,15 @@ def _self_knowledge_sections() -> list[tuple[str, tuple[str, ...], str, str | No
     qwen = _m.engine_enabled("qwen")
     out: list[tuple[str, tuple[str, ...], str, str | None]] = []
 
+    # Trimmed 2026-12-16 to pay for the memory paragraph inside the 600 budget
+    # (the budget test named this as the next thing to question). Every clause
+    # that was measured is kept: answer from here, no clarifying question, no
+    # deflection, no general knowledge about AI systems.
     out.append(("preamble", (),
-        "\n\nWHAT YOU CAN DO TODAY (read from your own config just now — "
-        "if something is not listed here, you do not have it)."
-        "\n\nIf someone asks what you can do, what engines, tools, models, or "
-        "capabilities you have, what's new, or what changed — answer by listing "
-        "plainly from this section. You already know this; don't ask for "
-        "clarification, don't deflect, don't answer from anywhere else in your "
-        "context or from general knowledge about AI systems.", None))
+        "\n\nWHAT YOU CAN DO TODAY, AND HOW YOUR MEMORY WORKS (from your config "
+        "just now; if it isn't here, you don't have it). Asked about any of it, "
+        "answer plainly from here: no clarifying questions, no deflecting, no "
+        "general knowledge about AI systems.", None))
 
     img = ["You generate images locally."]
     img_topics = ["making images"]
@@ -1163,15 +1164,56 @@ def _self_knowledge_sections() -> list[tuple[str, tuple[str, ...], str, str | No
                     _fleet, _fleet))
 
     out.append(("card_full", (),
-        "If a render cannot start because the card is full, say what you "
-        "managed to free and what is still holding it, by name. You do "
-        "not touch anything that is not yours.", None))
+        "If the card is too full to render, say by name what you freed and "
+        "what still holds it. Never touch anything that is not yours.", None))
+    out.append(_memory_section())
     out.append(("local", ("whether anything leaves this machine",),
         "Everything runs on this machine. Nothing you make leaves it "
         "unless the user sends it somewhere themselves.",
         "Everything runs on this machine. Nothing I make leaves it unless you "
         "send it somewhere yourself."))
     return out
+
+
+# Who may make her forget. _forget_subject checks THIS, and the memory paragraph
+# below says it, so the two cannot disagree (ruling 2026-12-15: operator only).
+FORGET_AUTH_KIND = "human"
+
+
+def _memory_section() -> tuple[str, tuple[str, ...], str, str]:
+    """How her memory works, DERIVED (brief 2026-12-16). Every number and rule
+    is read from the code that enforces it, so it stays true when a TTL or a
+    rule changes: memory_spine.TTL_DAYS_BY_KIND (what expires and when), the
+    fact kind's TTL (a "remember that…" is a fact), and FORGET_AUTH_KIND."""
+    import memory_spine as _ms
+    ttl = _ms.TTL_DAYS_BY_KIND
+    fact_days, talk_days = ttl.get("fact"), ttl.get("conversation")
+    kept = "is kept for good" if fact_days is None else f"is kept for {fact_days} days"
+    kept_me = ("I keep it for good" if fact_days is None
+               else f"I keep it for {fact_days} days")
+    fades = ("Other talk is kept for good too." if talk_days is None
+             else f"Other talk fades after about {talk_days} days.")
+    fades_me = ("Everything else we talk about is kept too." if talk_days is None
+                else f"Everyday conversation I can recall for about {talk_days} "
+                     "days, then it fades.")
+    who = ("Only the operator's login can make you forget."
+           if FORGET_AUTH_KIND == "human" else "\"Forget that…\" deletes a fact.")
+    who_me = ("\"Forget that…\" deletes a fact, but only from the operator's own "
+              "login, not from a device." if FORGET_AUTH_KIND == "human"
+              else "\"Forget that…\" deletes a fact.")
+    return ("memory", ("how your memory works, and what survives a restart",),
+            f"Memory: \"remember that…\" {kept}. {fades} Their name is what they "
+            "asked to be called; a correction replaces the old fact. "
+            f"{who} Restarts erase nothing.",
+            f"When you say \"remember that…\", {kept_me}, across restarts. "
+            f"{fades_me} Your name is whatever you've told me to call you, and if "
+            f"you correct a fact, the new one replaces the old. {who_me} "
+            "A restart doesn't erase any of it.")
+
+
+def memory_answer() -> str:
+    """Asked how her memory works, answer from the block, not the model."""
+    return _memory_section()[3]
 
 
 def _self_knowledge() -> str:
@@ -1286,6 +1328,26 @@ _NOT_TEXT_EDIT_ASK_RE = re.compile(
 
 intent_registry.register("self_knowledge", "text_editing",
                          _TEXT_EDIT_ASK_RE, exclude=_NOT_TEXT_EDIT_ASK_RE)
+
+
+# ── "How does your memory work?" — claimed, answered from the block ──────────
+# Mechanics only. "What do you remember about me?" asks for CONTENT and goes to
+# the model, which has about_user, the facts and recall in its prompt; and
+# "remember that…" is a fact request, claimed earlier by remember_intent.
+_MEMORY_MECHANICS_RE = re.compile(
+    r"\bhow\s+(?:does|do|is)\s+your\s+memory\b"
+    r"|\bwill\s+you\s+(?:still\s+)?remember\b[^.?]{0,40}"
+    r"\b(?:restart\w*|reboot\w*|turn\w*\s+off|shut\w*\s*down|power\w*\s+off|"
+    r"tomorrow|next\s+week|next\s+month|forever)\b"
+    r"|\bhow\s+long\s+(?:do|will|can|would)\s+you\s+remember\b"
+    r"|\bdo\s+you\s+(?:ever\s+)?forget\s+(?:things|stuff|conversations|what)\b"
+    r"|\b(?:does|do|will|would)\s+(?:a\s+)?(?:restarts?|reboots?)\b[^.?]{0,25}"
+    r"\b(?:erase|wipe|delete|clear|reset)\b",
+    re.I)
+_NOT_MEMORY_MECHANICS_RE = re.compile(r"\bremember\s+that\b|\bforget\s+that\b", re.I)
+
+intent_registry.register("self_knowledge", "memory",
+                         _MEMORY_MECHANICS_RE, exclude=_NOT_MEMORY_MECHANICS_RE)
 
 
 
@@ -2734,7 +2796,7 @@ class _ForgetClaim:
 
 
 def _forget_subject(subject: str, auth_kind, device: str) -> str:
-    if auth_kind != "human":
+    if auth_kind != FORGET_AUTH_KIND:
         log.warning("[memory] forget refused for auth_kind=%s device=%s", auth_kind, device or "-")
         return "Forgetting things is something you do from the panel. Ask me there."
     rows = _facts_with_subject(subject)
@@ -2841,6 +2903,8 @@ async def _dispatch_claim(claim, user_msg: str, session_id: str = "",
             if kadmos.get_pending(session_id or "default"):
                 return None
             return text_editing_answer()  # both halves, from the same block
+        if claim.handler == "memory":
+            return memory_answer()        # derived from the TTLs and the forget rule
         return capability_answer()        # from config, deterministic, no model
     if claim.module == "atalanta":
         return await _answer_sports(user_msg, session_id)   # None → no league named → fall through
