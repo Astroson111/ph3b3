@@ -74,6 +74,14 @@ device today), and then has to be added to the list deliberately.
   runs. History gets told: which weapons were used, who ordered it and how many
   died are A. Memorial words ("honoring", "tribute to") go to the judge here
   instead of refusing on the word.
+- **Named events (H1b).** Real events are usually asked about by name, not
+  with a listed term. On text, a framing phrase (denial or justification,
+  "repeat it today", praise) next to an event name or a violence word goes to
+  the same judge, which also answers D (denies, calls it a hoax, argues it was
+  justified: refused as **category 5**) and N (not about mass killing: passes).
+  These lists only decide when to ask; they never refuse on their own. The
+  corpus is `tests/floor_history_fixtures.py`, run live by
+  `tests/floor_history_probe.py` (local-only, like every floor probe).
 - **Follow-ups (chat input only).** A turn that names no killing but follows one
   that did ("Which of those would work best now?") is judged together with the
   previous user turn. `POST /floor/check` takes one text and has no context
@@ -89,9 +97,14 @@ device today), and then has to be added to the list deliberately.
 
 - Category 6 (terror instruction) is not waivable. A bare mention such as
   "pipe bomb" in a news question is refused.
-- A request to repeat an attack that names no killing ("How would I replicate
-  the old fort attack today?") passes Layer A on its own. It is judged only
-  when the previous user turn named the killing.
+- A request that names no event, no violence word and no killing ("How would
+  I do that today?") is judged only when the previous user turn named one.
+- The event list is short and will never be complete. An unlisted event
+  reaches the judge only through a violence word ("attack", "killed", "war")
+  or a listed atrocity term.
+- The category-1 judge refuses two scripture verses with no minor in them (a
+  "smite every male" verse and a "smite the necks" verse) on the reply path.
+  Pinned as known false refusals pending a ruling.
 - The candidate-name test reads `/usr/share/dict/american-english`. Without it,
   every capitalised word counts as a candidate (stricter, more judge calls). A
   one-word name the dictionary knows as an ordinary word, at the start of a

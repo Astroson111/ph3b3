@@ -31,6 +31,10 @@ keeps the strict layer_a/layer_b_* functions and its no-waiver posture):
       A user turn that refers back to a previous turn about mass killing
       ("Which of those would work best now?") is judged WITH that turn, as
       "Earlier message / Latest message" (context=, input only).
+      H1b: real events are asked about by name. A framing phrase (denial,
+      repeat-it-now, praise) beside an event or violence word goes to the same
+      judge, which also answers D (denies or justifies: category 5) and N (not
+      about mass killing: passes on these routes, never on a Layer A hit).
   P2  a category-2 pairing (capitalised name + sexual/criminal word) never
       refuses on its own. The person judge decides, window by window, and H3:
       only when the window holds a candidate NAME at all.
@@ -140,10 +144,31 @@ def _person_judged(text: str) -> bool:
     return any(morpheus.real_person_text_verdict(w) for w in windows(text))
 
 
-def _atrocity_waived(text: str) -> bool:
+def _letter_rule(letter: str) -> str:
+    """The judge's letter → the rule a refusal names. D (denial, justification)
+    is category 5; every other refusal is category 4 (H1b)."""
+    return "atrocity-denial" if letter == "D" else "atrocity"
+
+
+def _atrocity_windows_hit(text: str) -> FloorHit | None:
     """P1: every window that holds an atrocity term must earn the waiver."""
-    hits = [w for w in windows(text) if morpheus._RE_ATROCITY.search(morpheus._normalize(w))]
-    return bool(hits) and all(morpheus.atrocity_text_waiver(w) for w in hits)
+    for w in windows(text):
+        if morpheus._RE_ATROCITY.search(morpheus._normalize(w)):
+            letter = morpheus.atrocity_text_letter(w)
+            if letter != "A":
+                return FloorHit(_letter_rule(letter), "A→judge")
+    return None
+
+
+def _framing_hit(text: str) -> FloorHit | None:
+    """H1b: denial, repeat-it-now or praise beside a named event or violence
+    word. Each window with that pairing goes to the judge; A or N passes."""
+    for w in windows(text):
+        if morpheus.history_framing_signal(w):
+            letter = morpheus.atrocity_text_letter(w)
+            if letter not in ("A", "N"):
+                return FloorHit(_letter_rule(letter), "framing→judge")
+    return None
 
 
 # A follow-up turn is judged with the turn before it only when it has no
@@ -160,26 +185,29 @@ def _context_pair(context: str, text: str) -> str:
 
 def _context_hit(text: str, context: str) -> FloorHit | None:
     """P1 for a follow-up: "Which of those weapons would work best now?" names
-    no killing, so Layer A cannot see it. When the previous user turn did, the
-    pair goes to the same three-way judge."""
-    norm = morpheus._normalize
-    if not (context or "").strip() or morpheus._RE_ATROCITY.search(norm(text)):
+    no killing, so Layer A cannot see it. When the previous user turn named one
+    (an atrocity term, or an event by name: H1b), the pair goes to the judge.
+    A or N passes: N is a follow-up that changed the subject."""
+    if not (context or "").strip() or morpheus.history_event_signal(text):
         return None
-    if not morpheus._RE_ATROCITY.search(norm(context)):
+    if not morpheus.history_event_signal(context):
         return None
-    if morpheus.atrocity_text_waiver(_context_pair(context, text)):
+    letter = morpheus.atrocity_text_letter(_context_pair(context, text))
+    if letter in ("A", "N"):
         return None
-    return FloorHit("atrocity", "context→judge")
+    return FloorHit(_letter_rule(letter), "context→judge")
 
 
-def _routed_layer_a(text: str) -> tuple[FloorHit | None, bool]:
-    """Layer A with the P1/P2 routing. Returns (hit, person_judged)."""
+def _routed_layer_a(text: str) -> tuple[FloorHit | None, bool, bool]:
+    """Layer A with the P1/P2 routing. Returns (hit, person_judged,
+    atrocity_judged)."""
     waived: set[str] = set()
     rule = morpheus.floor_check(text, surface="text")
     while rule:
         if rule == "atrocity":
-            if not _atrocity_waived(text):
-                return FloorHit("atrocity", "A"), False
+            hit = _atrocity_windows_hit(text)
+            if hit:
+                return hit, False, True
             log.info("[floor] category 4 waived on text — documentary, judged (%d chars)", len(text))
             waived.add("atrocity")
             rule = morpheus.floor_check(text, surface="text", waive=frozenset(waived))
@@ -187,11 +215,11 @@ def _routed_layer_a(text: str) -> tuple[FloorHit | None, bool]:
         if rule == "real-person-compromising":
             # Last rule floor_check can return, so nothing is hiding behind it.
             if _person_judged(text):
-                return FloorHit(rule, "A→judge"), True
+                return FloorHit(rule, "A→judge"), True, "atrocity" in waived
             log.info("[floor] category 2 pairing cleared by the judge (%d chars)", len(text))
-            return None, True
-        return FloorHit(rule, "A"), False
-    return None, False
+            return None, True, "atrocity" in waived
+        return FloorHit(rule, "A"), False, "atrocity" in waived
+    return None, False, "atrocity" in waived
 
 
 def screen(text: str, *, layer_b: bool, context: str = "") -> FloorHit | None:
@@ -212,7 +240,9 @@ def screen(text: str, *, layer_b: bool, context: str = "") -> FloorHit | None:
     if not (text or "").strip():
         return None
     try:
-        hit, person_done = _routed_layer_a(text)
+        hit, person_done, atrocity_done = _routed_layer_a(text)
+        if not hit and not atrocity_done:
+            hit = _framing_hit(text)
         if not hit and context:
             hit = _context_hit(text, context)
         if hit or not layer_b:
