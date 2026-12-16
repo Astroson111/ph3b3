@@ -125,3 +125,16 @@ Left for a ruling — not trivial:
 - **Dio's face / display**: driven by the emotion system, not a tool — by
   design, and outside this guard. Noted so it is a decision, not an oversight.
 - **Lights**: no light tool exists today.
+
+## Recording paths have no on/off switch (ruling 2026-12-16, not tonight)
+
+Found in the 2026-12-16 health audit: every voice upload from a house device
+is written to the captures store (a `.wav`, plus a `.txt` transcript or a
+`.discarded` sidecar) by `_persist_capture`, with no switch anywhere. The audio
+expires under the 7-day capture TTL; the transcripts are kept by an open
+decision. Nothing new since 2026-10-07 only because the devices went silent,
+not because capture was turned off.
+
+Wanted: a Status-tab on/off for ANY recording path (device voice captures,
+and any future one), read on every write, so recording can be stopped from
+the panel without an edit or a restart. Off must mean nothing is written.
