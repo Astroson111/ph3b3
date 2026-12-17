@@ -73,8 +73,12 @@ _WEATHER_EXCLUDE_RE = re.compile(
     r"\b(?:cpu|gpu|processor|graphics card|system|server|nyx|drive|disk|nvme|battery)\b"
     r"[\w\s]*\btemp\w*\b|\btemp\w*\b[\w\s]*\b(?:cpu|gpu|processor|system|nvme)\b"
     r"|\b(?:sales|economic|economy|financial|revenue|budget|market|stock|earnings|"
-    r"demand|traffic|business|growth) forecast\b",
-    re.I,
+    r"demand|traffic|business|growth) forecast\b"
+    # The ROOM, not the weather (room_sense, 2026-12-17) — unless the turn also
+    # says outside/weather/forecast, which is always the weather's.
+    r"|^(?!.*\b(?:outside|outdoors?|out\s+there|weather|forecast)\b)"
+    r".*\b(?:in\s+here|this\s+room|in\s+the\s+room|indoors?|inside|room\s+temp\w*)\b",
+    re.I | re.S,
 )
 intent_registry.register("weather", "weather_current", _WEATHER_INTENT_RE,
                          exclude=_WEATHER_EXCLUDE_RE)

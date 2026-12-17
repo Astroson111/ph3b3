@@ -267,6 +267,7 @@ if triage_mod is not None:
 import story_intent             # invention vs retell, one reader for both
 import image_intent             # "make me a picture of…" renders, deterministically
 import claim_guard              # no claim without a result that returned
+import room_sense               # "how warm is it in here?" -> Dio's ENV-III, not the weather
 import absent_artifact          # "the file I sent you" when no file was ever sent
 import dio_head                  # "look down" — eyes lead, neck follows (verified 2026-10-02)
 
@@ -2828,6 +2829,29 @@ def _forget_subject(subject: str, auth_kind, device: str) -> str:
     return remember_intent.forget_confirmation(subject, removed)
 
 
+class _RoomClaim:
+    """A room temperature/humidity or pressure question (room_sense.route)."""
+    module = "room"
+
+    def __init__(self, kind: str, via_sensor: bool, own):
+        self.handler, self.via_sensor, self.own = kind, via_sensor, own
+
+
+def _room_reading_in(request) -> tuple[str, dict | None]:
+    """(verified device, the reading its request carries). The X-Ph3b3-Env header
+    is a claim like any header: it is believed, and stored, only from a device
+    that proved its own key. Every such reading refills that device's latest."""
+    dev = device_auth.canonical(verified_device(request) or "") if request else ""
+    if not dev:
+        return "", None
+    try:
+        r = room_sense.parse_header(request.headers.get("X-Ph3b3-Env", ""))
+    except Exception:                                        # noqa: BLE001
+        r = None
+    room_sense.note(dev, r)
+    return dev, r
+
+
 class _ImageFollowup:
     """The reply that named a subject after the chat path asked for one."""
     module = "image"
@@ -2979,6 +3003,10 @@ async def _dispatch_claim(claim, user_msg: str, session_id: str = "",
         return capability_answer()        # from config, deterministic, no model
     if claim.module == "atalanta":
         return await _answer_sports(user_msg, session_id)   # None → no league named → fall through
+    if claim.module == "room":
+        return room_sense.answer(
+            claim.handler, via_sensor=claim.via_sensor, own=claim.own,
+            dio=room_sense.latest("dio"))
     if claim.module == "weather":
         return await _answer_weather(user_msg, session_id)
     if claim.module == "time":
@@ -4152,8 +4180,11 @@ async def _run_chat_pipeline_inner(body: dict, request: Request):
         log.warning("[sandbox] session %s — actuators suppressed for this turn", _sid)
     # Every turn says what it was, with its session. Additive, no behaviour
     # change — it makes an API turn as traceable as a voice one.
+    # src is the device this turn PROVED it is (its own key), never a body
+    # field: Dio sends none, so every one of her turns was logged "api".
     log.info("[turn] sid=%s src=%s text=%r", _sid,
-             body.get("device") or "api", (body.get("message") or "")[:160])
+             verified_device(request) or "api", (body.get("message") or "")[:160])
+    _room_dev, _room_own = _room_reading_in(request)
     _pending = _THOTH_CONFIRM.pop(_sid, None)
     if _pending:
         _chosen = thoth_svc.intent.confirm_answer(user_msg, _pending)
@@ -4362,7 +4393,15 @@ async def _run_chat_pipeline_inner(body: dict, request: Request):
 
     # An explicit "remember that…" outranks every registered claim: "remember
     # that the weather app is broken" is a memory request, not a forecast.
+    # Room before weather: through Dio, "what's the temperature?" is about the
+    # room she is in; from anywhere, "in here" is. Outside/weather/forecast never
+    # reaches this claim (room_sense.route steps aside for them).
     _early_claim = intent_registry.resolve(user_msg)
+    _room_via = bool(_room_own) or _room_dev == "dio"
+    _room_kind = room_sense.route(user_msg, via_sensor=_room_via) if user_msg else None
+    if _room_kind:
+        _early_claim = _RoomClaim(_room_kind, _room_via,
+                                  _room_own or (room_sense.latest(_room_dev) if _room_via else None))
     _fact_req = remember_intent.extract(user_msg) if user_msg else None
     _name_set = remember_intent.extract_name(user_msg) if user_msg else None
     if _name_set:
@@ -7157,6 +7196,11 @@ async def argus_heartbeat(request: Request):
         firmware_hash=(str(fw)[:64] if fw else None),
         charging=(None if _c is None else (1 if _c else 0)),
     )
+    # Her latest room reading rides the heartbeat too (room_sense), stored only
+    # for a device that proved its own key.
+    _vdev = device_auth.canonical(verified_device(request) or "")
+    if _vdev:
+        room_sense.note(_vdev, room_sense.parse_heartbeat(data.get("env")))
     return {"ok": True}
 
 @app.get("/argus/changes")
